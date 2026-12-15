@@ -1,0 +1,28 @@
+'use strict';
+
+const { Router } = require('express');
+const authRoutes = require('./auth.routes');
+const adminRoutes = require('./admin.routes');
+const patientRoutes = require('./patient.routes');
+const doctorRoutes = require('./doctor.routes');
+const holidayRoutes = require('./holiday.routes');
+const appointmentRoutes = require('./appointment.routes');
+const consultationRoutes = require('./consultation.routes');
+const prescriptionRoutes = require('./prescription.routes');
+const medicineRoutes = require('./medicine.routes');
+const receptionistRoutes = require('./receptionist.routes');
+
+const router = Router();
+
+router.use('/auth', authRoutes);
+router.use('/admin', adminRoutes);
+router.use('/patients', patientRoutes);
+router.use('/doctors', doctorRoutes);
+router.use('/clinic-holidays', holidayRoutes);
+router.use('/appointments', appointmentRoutes);
+router.use('/consultations', consultationRoutes);
+router.use('/prescriptions', prescriptionRoutes);
+router.use('/medicines', medicineRoutes);
+router.use('/receptionists', receptionistRoutes);
+
+module.exports = router;
