@@ -17,6 +17,7 @@
     "create-admin": "node src/scripts/create-admin.js"
   },
   "dependencies": {
+    "@vercel/functions": "^4.0.1",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
@@ -27,6 +28,7 @@
     "jsonwebtoken": "^9.0.3",
     "nodemailer": "^10.6.7",
     "pg": "^8.23.1",
+    "swagger-ui-dist": "^5.36.0",
     "swagger-ui-express": "^5.0.1"
   },
   "devDependencies": {

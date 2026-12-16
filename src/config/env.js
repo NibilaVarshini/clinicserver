@@ -30,7 +30,11 @@ const schema = Joi.object({
   BCRYPT_SALT_ROUNDS: Joi.number().integer().min(10).max(15).default(12),
 
   CORS_ORIGINS: Joi.string().allow('').default(''),
-  TRUST_PROXY: Joi.alternatives().try(Joi.number().integer().min(0), Joi.boolean(), Joi.string()).default(false),
+  // On Vercel (which sets VERCEL=1) every request arrives through its proxy; without
+  // this, req.ip is the proxy's address and all users share one rate limit.
+  TRUST_PROXY: Joi.alternatives()
+    .try(Joi.number().integer().min(0), Joi.boolean(), Joi.string())
+    .default(process.env.VERCEL ? 1 : false),
   FORCE_HTTPS: Joi.boolean().truthy('true').falsy('false').default(false),
 
   OTP_EXPIRES_MINUTES: Joi.number().integer().min(1).max(60).default(10),
@@ -59,8 +63,8 @@ const schema = Joi.object({
   PATIENT_CHANGE_CUTOFF_HOURS: Joi.number().min(0).max(168).default(2),
   BOOKING_MAX_DAYS_AHEAD: Joi.number().integer().min(1).max(730).default(90),
 
-  // Swagger UI at /api-docs. Unset = enabled outside production.
-  SWAGGER_ENABLED: Joi.boolean().truthy('true').falsy('false'),
+  // Swagger UI at /api-docs. Unset or blank = enabled outside production.
+  SWAGGER_ENABLED: Joi.boolean().truthy('true').falsy('false').empty(''),
 }).unknown(true);
 
 const { value, error } = schema.validate(process.env, { abortEarly: false, convert: true });

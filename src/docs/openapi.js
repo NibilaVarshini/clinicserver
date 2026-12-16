@@ -27,6 +27,8 @@ const consultationDocs = require('./paths/consultations');
 const prescriptionDocs = require('./paths/prescriptions');
 const medicineDocs = require('./paths/medicines');
 const receptionistDocs = require('./paths/receptionists');
+const assetDocs = require('./paths/assets');
+const expenseDocs = require('./paths/expenses');
 
 // ---------------------------------------------------------------------------
 // Examples
@@ -921,6 +923,8 @@ module.exports = {
     { name: 'Prescriptions', description: 'Medicines prescribed in a consultation, with revision history' },
     { name: 'Medicines', description: 'Medicine catalogue used for prescribing' },
     { name: 'Receptionists', description: 'Receptionist accounts and work details (Admin role only)' },
+    { name: 'Assets', description: 'Clinic equipment, maintenance schedule and repair log (Admin role only)' },
+    { name: 'Expenses', description: 'Clinic spending, including expenses created from repairs (Admin role only)' },
     { name: 'System', description: 'Operational endpoints' },
   ],
   components: {
@@ -936,6 +940,8 @@ module.exports = {
       ...prescriptionDocs.schemas,
       ...medicineDocs.schemas,
       ...receptionistDocs.schemas,
+      ...assetDocs.schemas,
+      ...expenseDocs.schemas,
     },
     responses,
   },
@@ -948,5 +954,7 @@ module.exports = {
     ...prescriptionDocs.paths,
     ...medicineDocs.paths,
     ...receptionistDocs.paths,
+    ...assetDocs.paths,
+    ...expenseDocs.paths,
   },
 };

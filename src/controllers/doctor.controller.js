@@ -2,6 +2,9 @@
 
 const doctorService = require('../services/doctor.service');
 const appointmentService = require('../services/appointment.service');
+const { resolveActor } = require('../services/actor.service');
+const AppError = require('../utils/app-error');
+const { ROLES } = require('../config/roles');
 const { sendSuccess } = require('../utils/response.util');
 const { TEMP_PASSWORD_NOTE } = require('./receptionist.controller');
 
@@ -48,6 +51,11 @@ async function getAvailability(req, res) {
 }
 
 async function replaceAvailability(req, res) {
+  // A doctor may only replace their own schedule. Out of scope is 404, as elsewhere.
+  const actor = await resolveActor(req.user);
+  if (actor.role === ROLES.DOCTOR && Number(req.params.doctorId) !== Number(actor.doctorId)) {
+    throw AppError.notFound('Doctor not found');
+  }
   const data = await doctorService.replaceAvailability(req.params.doctorId, req.body.availability);
   return sendSuccess(res, { message: 'Doctor availability updated successfully', data });
 }

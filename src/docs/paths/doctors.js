@@ -341,8 +341,9 @@ const paths = {
     },
     put: {
       tags: ['Doctors'],
-      summary: 'Replace the weekly availability (Admin)',
-      description: 'Existing appointments are not changed.',
+      summary: 'Replace the weekly availability (Admin, or the doctor themselves)',
+      description:
+        "Existing appointments are not changed. A doctor may only replace their own schedule; another doctor's ID returns 404.",
       operationId: 'replaceDoctorAvailability',
       security: bearer,
       requestBody: jsonBody('ReplaceAvailabilityRequest', {

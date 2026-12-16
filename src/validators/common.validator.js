@@ -2,6 +2,7 @@
 
 const Joi = require('joi');
 const { PASSWORD_REGEX, PASSWORD_RULE_MESSAGE } = require('../utils/password.util');
+const { clinicNow } = require('../utils/date-time.util');
 
 const email = Joi.string().trim().lowercase().email({ tlds: { allow: false } }).max(150);
 
@@ -53,6 +54,18 @@ const isoDate = Joi.string()
   })
   .messages({ 'string.pattern.base': '{{#label}} must be a date in YYYY-MM-DD format', 'date.base': '{{#label}} is not a valid date' });
 
+/** isoDate that is not after today's clinic date. */
+const pastOrToday = isoDate.custom((value, helpers) =>
+  value > clinicNow().date ? helpers.message('{{#label}} cannot be in the future') : value
+);
+
+/** Amount that fits NUMERIC(12,2). More than 2 decimals is an error, not silently rounded. */
+const money = Joi.number()
+  .max(9999999999.99)
+  .custom((value, helpers) =>
+    Number(value.toFixed(2)) === value ? value : helpers.message('{{#label}} must have at most 2 decimal places')
+  );
+
 /** 'HH:MM' (24-hour) kept as a string. */
 const time = Joi.string()
   .pattern(/^([01]\d|2[0-3]):[0-5]\d$/)
@@ -84,6 +97,8 @@ module.exports = {
   bloodGroup,
   address,
   isoDate,
+  pastOrToday,
+  money,
   time,
   id,
   forbiddenRoleFields,

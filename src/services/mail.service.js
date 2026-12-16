@@ -1,6 +1,7 @@
 'use strict';
 
 const nodemailer = require('nodemailer');
+const { waitUntil } = require('@vercel/functions');
 const env = require('../config/env');
 
 let transporter = null;
@@ -44,12 +45,17 @@ async function sendMail({ to, subject, text }) {
   /* eslint-enable no-console */
 }
 
-/** Fire-and-forget wrapper so slow/failed delivery never blocks a response. */
+/**
+ * Fire-and-forget wrapper so slow/failed delivery never blocks a response.
+ * waitUntil keeps a Vercel function alive until the mail is sent; elsewhere it does nothing.
+ */
 function sendInBackground(message) {
-  sendMail(message).catch((err) => {
-    // eslint-disable-next-line no-console
-    console.error(`Failed to send email "${message.subject}":`, err.message);
-  });
+  waitUntil(
+    sendMail(message).catch((err) => {
+      // eslint-disable-next-line no-console
+      console.error(`Failed to send email "${message.subject}":`, err.message);
+    })
+  );
 }
 
 function sendPasswordResetOtp({ to, fullName, otp }) {

@@ -40,7 +40,8 @@ router.get(
 );
 router.put(
   '/:doctorId/availability',
-  authorizeActiveRole(ROLES.ADMIN),
+  // Admins edit any doctor; a doctor only their own (checked in the controller).
+  authorizeActiveRole(ROLES.ADMIN, ROLES.DOCTOR),
   validateRequest({ params: schemas.doctorIdParams, body: schemas.replaceAvailability }),
   controller.replaceAvailability
 );

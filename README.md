@@ -14,6 +14,7 @@ This is the Express.js and PostgreSQL backend for the Physiotherapy Clinic Manag
 - appointment booking that cannot double-book a doctor (database-enforced), with rescheduling, cancellation and a role-based status workflow
 - consultations (clinical notes, physiotherapy assessment, vitals) and prescriptions, with full revision history
 - a medicine catalogue for prescribing
+- clinic assets (inventory, maintenance schedule, repair log) and expenses for admins; logging a repair creates its expense
 
 **Stack:** Node.js (≥ 18), Express 5, PostgreSQL (`pg`), `jsonwebtoken`, `bcryptjs`, Joi, `helmet`, `cors`, `express-rate-limit`, `dotenv`, `nodemailer` (optional SMTP).
 
@@ -59,6 +60,7 @@ BCRYPT_SALT_ROUNDS=12
 # Browser origins allowed by CORS (comma-separated). Mobile apps are not affected.
 CORS_ORIGINS=
 # Production behind a proxy/load balancer: TRUST_PROXY=1 and FORCE_HTTPS=true
+# (on Vercel, leave TRUST_PROXY out: it defaults to 1 there)
 TRUST_PROXY=false
 FORCE_HTTPS=false
 
@@ -152,6 +154,8 @@ No unique constraint is added to existing data, so rows already in the database 
 
 `migrations/004_receptionist_profiles.sql` creates `receptionist_profiles` (`receptionist_id`, `user_id`, `shift`, `joined_on`). It also backfills a profile for every existing user with the Receptionist role, using the account creation date as the joining date.
 
+`migrations/005_assets_expenses.sql` creates `assets`, `expenses` and `asset_repairs`, with indexes for their filters. `asset_repairs.expense_id` links a repair to the expense it created. The allowed categories, statuses and payment modes are CHECK constraints; they must match `src/config/asset-expense.js`.
+
 Applied files are recorded in `schema_migrations`, so it is safe to run the command again.
 
 ### Create the first administrator
@@ -176,6 +180,32 @@ npm start       # production
 ```
 Health check: `GET http://localhost:5000/health`
 API docs (Swagger UI): `http://localhost:5000/api-docs`
+
+### Deploy to Vercel
+Vercel runs `src/app.js` as a single function; `vercel.json` selects the Express preset. `src/server.js` is only used when you run the server yourself.
+
+1. Import the repository in Vercel. Use Node.js 22 or later (**Project → Settings → Node.js Version**); some dependencies require it.
+2. Under **Project → Settings → Environment Variables**, set:
+
+   | Variable | Value |
+   |---|---|
+   | `DATABASE_URL` | A database reachable from the internet, not `localhost`. Use the provider's *pooled* connection string if it has one. |
+   | `DB_SSL` | `true` for most cloud databases |
+   | `DB_POOL_MAX` | A small number such as `5`; each running instance opens its own pool |
+   | `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | Two different secrets of at least 32 characters |
+   | `SWAGGER_ENABLED` | `true` to publish the docs at `/api-docs`. Anyone who can open the site can then read them. |
+   | `SMTP_*` | Needed for password-reset and account emails |
+   | `CORS_ORIGINS` | Only if a browser app on another domain calls the API |
+
+   Don't set `NODE_ENV` (Vercel sets it to `production`). `TRUST_PROXY` defaults to `1` on Vercel.
+3. Allow connections from Vercel in the database firewall.
+4. Run `npm run migrate` and `npm run create-admin` from your own computer, with `DATABASE_URL` pointing at that database.
+5. Deploy, and redeploy after changing any variable. Then check `/health` and `/api-docs`.
+
+Troubleshooting:
+- **Every URL fails, including `/api-docs`:** a required variable is missing or invalid. The function log shows `Invalid environment configuration` and names it.
+- **Only `/api-docs` returns 404:** `SWAGGER_ENABLED` is not `true` for that environment (Production or Preview), or you haven't redeployed.
+- **The site asks for a Vercel login:** Deployment Protection is on for the project.
 
 ---
 
@@ -217,7 +247,7 @@ Base URL: `http://localhost:5000/api/v1`
 | GET | `/patients/:patientId/appointments` | Admin, Receptionist, Doctor\*, Patient (self) | History with `from_date`, `to_date`, `status`, pagination |
 | GET | `/doctors` | Any role | Active doctors (`search`, `specialization`) |
 | GET | `/doctors/:doctorId/availability` | Any role | Weekly schedule |
-| PUT | `/doctors/:doctorId/availability` | Admin | Replace the weekly schedule. `is_available: false` rows are breaks. |
+| PUT | `/doctors/:doctorId/availability` | Admin, Doctor (own only) | Replace the weekly schedule. `is_available: false` rows are breaks. A doctor sending another doctor's ID gets 404. |
 | GET | `/doctors/:doctorId/available-slots?date=` | Any role | Free future slots (`available_slots`), plus the full grid with an `available` flag (`slots`) |
 | GET / POST / DELETE | `/clinic-holidays`, `/clinic-holidays/:holidayId` | Read: any role. Write: Admin | Days the clinic is closed |
 | POST | `/appointments` | Patient (self), Receptionist, Admin | Book |
@@ -248,6 +278,28 @@ Base URL: `http://localhost:5000/api/v1`
 \* A doctor can only see a patient they have a non-cancelled appointment with, and only their own appointments with that patient.
 
 Receptionists have no access to consultations, prescriptions or the medicine catalogue (403).
+
+**Assets** (active role Admin; any other role gets 403)
+
+| Method | Endpoint | Access | Description |
+|---|---|---|---|
+| GET | `/assets` | Admin | `page`, `limit`, `search` (name, category, location), `category`, `status`, `maintenance_due=true` (within 7 days), `sort=name\|newest\|next_maintenance`. Also returns `stats` |
+| POST | `/assets` | Admin | Create. Only `name` and `category` are required |
+| GET | `/assets/:assetId` | Admin | Asset with `repairs` and `linked_expenses`, newest first |
+| PUT | `/assets/:assetId` | Admin | Partial update; `null` clears an optional field |
+| PATCH | `/assets/:assetId/status` | Admin | `{ "status": "Needs repair" }`. Assets are never deleted; set `Retired` instead |
+| POST | `/assets/:assetId/maintenance-done` | Admin | Optional `{ "date" }` (default today). Next maintenance = date + interval |
+| POST | `/assets/:assetId/repairs` | Admin | Log a repair and create its expense. Returns `{ asset, repair, expense }` |
+
+**Expenses** (active role Admin; any other role gets 403)
+
+| Method | Endpoint | Access | Description |
+|---|---|---|---|
+| GET | `/expenses` | Admin | Newest first. `page`, `limit`, `from_date`, `to_date`, `category`, `payment_mode`, `is_recurring`, `asset_id`, `search` (title, note). Also returns `stats` |
+| POST | `/expenses` | Admin | Create. `title`, `category` and `amount` are required |
+| GET | `/expenses/:expenseId` | Admin | One expense with `asset` (`{ asset_id, name }` or `null`) |
+| PUT | `/expenses/:expenseId` | Admin | Partial update; limited for repair expenses (see rules below) |
+| DELETE | `/expenses/:expenseId` | Admin | Delete. 409 if the expense was created from a repair |
 
 Paginated lists return `data.<items>` and `data.pagination` (`{ page, limit, total, totalPages }`).
 
@@ -296,6 +348,19 @@ Paginated lists return `data.<items>` and `data.pagination` (`{ page, limit, tot
 - **Prescriptions:** one per consultation; the consultation must be `In Progress` or `Completed`. Each prescription has 1–30 items. An item either refers to a catalogue medicine (`medicine_id`), which must be active, or is free text (`medicine_name`). For a catalogue item, the catalogue name at the time of prescribing is stored, so renaming a medicine later doesn't change old prescriptions. `dosage`, `frequency` and `duration` are required. On PUT, `items` replaces the whole list. `prescribed_date` is the clinic's date when the prescription was created.
 - **Vitals** (`blood_pressure` like `120/80`, `pulse_rate`, `temperature` °C, `weight` kg, `height` cm, `pain_level` 0–10) are stored in `patient_vitals`, one row per consultation. An update changes only the fields that are sent.
 
+### Asset and expense rules
+- **Allowed values** (case-sensitive):
+  - Asset category: `Fans`, `Beds`, `AC`, `Inverter`, `Tables`, `Chairs`, `Machines`
+  - Asset status: `Active`, `Needs repair`, `Under maintenance`, `Retired`
+  - Expense category: `Electricity`, `Maintenance`, `Food`, `Stationery`, `Purchases`, `Infrastructure`, `Equipment`
+  - Payment mode: `UPI`, `Cash`
+- **Money** has at most 2 decimals; more is a 422, not rounded.
+- **Maintenance:** without a `next_maintenance_date`, a new asset gets `purchase_date` (or today) + `maintenance_interval_days` (default 90). Changing the interval later doesn't move the date. `days_to_maintenance` is negative when overdue; `maintenance_due_soon` is true from 0 to 7 days.
+- **Dates:** `warranty_until` and `next_maintenance_date` can't be before `purchase_date`. Purchase, repair, maintenance and expense dates can't be in the future.
+- **Repairs:** the repair and its `Maintenance` expense are saved in one transaction. A zero-cost repair (e.g. under warranty) creates no expense. `mark_active: true` sets the asset to `Active`, unless it is `Retired`.
+- **Repair expenses** must keep matching the repair log: they can't be deleted, and only `payment_mode`, `has_bill` and `note` can be changed. Sending any other field is a 409, even with an unchanged value.
+- **`stats`** in both lists covers all records, not just the current page or filters. `month_total` is the sum for the current clinic month.
+
 ### Interactive docs (Swagger)
 Swagger UI is served at `http://localhost:5000/api-docs`, and the raw OpenAPI 3 spec is at `/api-docs/openapi.json` (you can import it into Postman or a client generator).
 
@@ -304,14 +369,15 @@ To call protected endpoints from the UI:
 2. Copy `data.access_token` from the response.
 3. Click **Authorize** and paste the token without the `Bearer ` prefix. The token is kept across page reloads.
 
-The docs are on by default outside production. In production they are off unless you set `SWAGGER_ENABLED=true`. The spec lives in `src/docs/openapi.js` (auth and admin) and `src/docs/paths/*.js` (patients, doctors, appointments, consultations, prescriptions, medicines). Update it when you add or change a route or validator.
+The docs are on by default outside production. In production, including on Vercel, they are off unless you set `SWAGGER_ENABLED=true`. The spec lives in `src/docs/openapi.js` (auth and admin) and `src/docs/paths/*.js` (patients, doctors, appointments, consultations, prescriptions, medicines, receptionists, assets, expenses). Update it when you add or change a route or validator.
 
-A ready-made Postman collection ("PhysioClinic API") is in `postman/PhysioClinic-Auth.postman_collection.json`, with folders Auth, Admin, Receptionists, Doctors & Schedules, Patients, Appointments, Medicines and Consultations & Prescriptions. Logins save tokens, and create requests save IDs (`doctor_id`, `patient_id`, `appointment_id`, …), into collection variables automatically. Suggested order:
+A ready-made Postman collection ("PhysioClinic API") is in `postman/PhysioClinic-Auth.postman_collection.json`, with folders Auth, Admin, Receptionists, Doctors & Schedules, Patients, Appointments, Medicines, Consultations & Prescriptions and Assets & Expenses. Logins save tokens, and create requests save IDs (`doctor_id`, `patient_id`, `appointment_id`, …), into collection variables automatically. Suggested order:
 1. Admin > Admin Login, Create Doctor, Create Receptionist. These save the staff temporary passwords.
 2. Auth > Register Patient, then Login.
 3. Doctors & Schedules > Receptionist Login, Doctor Login, Set Doctor Availability.
 4. Patients, then Appointments. Set `appointment_date` to an upcoming working day first.
 5. Medicines, then Consultations & Prescriptions, in order. This folder books its own appointment and checks it in with an Admin override, so it works for any upcoming `appointment_date`.
+6. Assets & Expenses, in order. It only needs Admin Login.
 
 ### Response format
 ```json
@@ -443,20 +509,23 @@ The response includes `temporary_password`, which is shown once. If SMTP is conf
 
 ```
 migrations/001_auth_tables.sql, 002_appointments.sql, 003_consultations_prescriptions.sql,
-                  004_receptionist_profiles.sql
+                  004_receptionist_profiles.sql, 005_assets_expenses.sql
 postman/PhysioClinic-Auth.postman_collection.json   (all endpoints: "PhysioClinic API")
 src/
   config/       env.js (validated env), db.js (pool + withTransaction), roles.js,
-                appointment-status.js (statuses + transition rules), consultation-status.js
-  controllers/  auth, admin, receptionist, patient, doctor, appointment, consultation, prescription, medicine
+                appointment-status.js (statuses + transition rules), consultation-status.js,
+                asset-expense.js (allowed categories, statuses, payment modes)
+  controllers/  auth, admin, receptionist, patient, doctor, appointment, consultation, prescription, medicine,
+                asset, expense
   services/     auth, user, token, mail, patient, doctor (schedules, holidays),
                 appointment (slots, booking, workflow), actor (who is calling: patient_id / doctor_id),
                 consultation (records, vitals, revisions), prescription (items, revisions), medicine (catalogue),
-                receptionist (staff management)
+                receptionist (staff management), asset (inventory, maintenance, repairs), expense
   routes/       index.js, auth, admin, receptionist, patient, doctor, holiday, appointment, consultation,
-                prescription, medicine
+                prescription, medicine, asset, expense
   middlewares/  auth, role (authorizeRoles, authorizeActiveRole), validation, error, rate-limit
-  validators/   common, auth, admin, receptionist, patient, doctor, appointment, consultation, prescription, medicine
+  validators/   common, auth, admin, receptionist, patient, doctor, appointment, consultation, prescription, medicine,
+                asset, expense
   docs/         openapi.js + helpers.js + paths/*.js (OpenAPI 3 spec), swagger.js (Swagger UI at /api-docs)
   utils/        password, jwt, response, pagination, date-time, patient-code, crypto, app-error, db-connection,
                 query-builder (parameterized WHERE clauses), version-history

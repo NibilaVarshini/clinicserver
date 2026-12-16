@@ -11,6 +11,8 @@ const consultationRoutes = require('./consultation.routes');
 const prescriptionRoutes = require('./prescription.routes');
 const medicineRoutes = require('./medicine.routes');
 const receptionistRoutes = require('./receptionist.routes');
+const assetRoutes = require('./asset.routes');
+const expenseRoutes = require('./expense.routes');
 
 const router = Router();
 
@@ -24,5 +26,7 @@ router.use('/consultations', consultationRoutes);
 router.use('/prescriptions', prescriptionRoutes);
 router.use('/medicines', medicineRoutes);
 router.use('/receptionists', receptionistRoutes);
+router.use('/assets', assetRoutes);
+router.use('/expenses', expenseRoutes);
 
 module.exports = router;
