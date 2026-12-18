@@ -16,7 +16,8 @@ const schema = Joi.object({
   DB_SSL_REJECT_UNAUTHORIZED: Joi.boolean().truthy('true').falsy('false').default(true),
   DB_SSL_CA: Joi.string().allow('').default(''),
   DB_CONNECT_TIMEOUT_MS: Joi.number().integer().min(1000).max(60000).default(10000),
-  DB_POOL_MAX: Joi.number().integer().min(1).max(100).default(10),
+  // Every serverless instance opens its own pool, so keep it small on Vercel.
+  DB_POOL_MAX: Joi.number().integer().min(1).max(100).default(process.env.VERCEL ? 3 : 10),
 
   JWT_ACCESS_SECRET: Joi.string().min(32).required(),
   JWT_REFRESH_SECRET: Joi.string().min(32).required().invalid(Joi.ref('JWT_ACCESS_SECRET')).messages({

@@ -222,9 +222,9 @@ Vercel runs `src/app.js` as a single function; `vercel.json` selects the Express
 
    | Variable | Value |
    |---|---|
-   | `DATABASE_URL` | A database reachable from the internet, not `localhost`. Use the provider's *pooled* connection string if it has one. |
+   | `DATABASE_URL` | A database reachable from the internet, not `localhost`. Use the provider's *pooled* connection string if it has one. On Supabase, use the pooler in **transaction mode** (port `6543`), not session mode (port `5432`). Session mode gives each client its own database connection, so serverless instances soon hit the limit and requests fail with `EMAXCONNSESSION ... max clients reached in session mode`. |
    | `DB_SSL` | `true` for most cloud databases |
-   | `DB_POOL_MAX` | A small number such as `5`; each running instance opens its own pool |
+   | `DB_POOL_MAX` | A small number such as `3` (the default on Vercel); each running instance opens its own pool |
    | `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | Two different secrets of at least 32 characters |
    | `SWAGGER_ENABLED` | `true` to publish the docs at `/api-docs`. Anyone who can open the site can then read them. |
    | `SMTP_*` | Needed for password-reset and account emails |
