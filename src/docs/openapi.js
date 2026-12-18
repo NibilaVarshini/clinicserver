@@ -31,6 +31,8 @@ const nurseDocs = require('./paths/nurses');
 const assetDocs = require('./paths/assets');
 const expenseDocs = require('./paths/expenses');
 const patientChartDocs = require('./paths/patient-chart');
+const billingDocs = require('./paths/billing');
+const adminOpsDocs = require('./paths/admin-ops');
 
 // ---------------------------------------------------------------------------
 // Examples
@@ -1062,6 +1064,9 @@ module.exports = {
     { name: 'Nurses', description: 'Nurse accounts and work details (Admin role only)' },
     { name: 'Assets', description: 'Clinic equipment, maintenance schedule and repair log (Admin role only)' },
     { name: 'Expenses', description: 'Clinic spending, including expenses created from repairs (Admin role only)' },
+    { name: 'Billing', description: 'Payment requests (dues), payments and bills, refunds, cash closing, print settings and income reports' },
+    { name: 'Admin operations', description: 'Admin dashboard, access logs, patient overview, employees and print jobs (Admin role only)' },
+    { name: 'Treatment plans', description: 'Courses of physiotherapy sessions, exercises and session log' },
     { name: 'System', description: 'Operational endpoints' },
   ],
   components: {
@@ -1081,6 +1086,8 @@ module.exports = {
       ...assetDocs.schemas,
       ...expenseDocs.schemas,
       ...patientChartDocs.schemas,
+      ...billingDocs.schemas,
+      ...adminOpsDocs.schemas,
     },
     responses,
   },
@@ -1097,5 +1104,7 @@ module.exports = {
     ...assetDocs.paths,
     ...expenseDocs.paths,
     ...patientChartDocs.paths,
+    ...billingDocs.paths,
+    ...adminOpsDocs.paths,
   },
 };

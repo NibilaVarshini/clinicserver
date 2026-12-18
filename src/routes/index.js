@@ -14,6 +14,15 @@ const receptionistRoutes = require('./receptionist.routes');
 const nurseRoutes = require('./nurse.routes');
 const assetRoutes = require('./asset.routes');
 const expenseRoutes = require('./expense.routes');
+const settingsRoutes = require('./settings.routes');
+const chargeRoutes = require('./charge.routes');
+const paymentRoutes = require('./payment.routes');
+const refundRoutes = require('./refund.routes');
+const cashClosingRoutes = require('./cash-closing.routes');
+const reportRoutes = require('./report.routes');
+const printJobRoutes = require('./print-job.routes');
+const employeeRoutes = require('./employee.routes');
+const treatmentPlanRoutes = require('./treatment-plan.routes');
 
 const router = Router();
 
@@ -30,5 +39,14 @@ router.use('/receptionists', receptionistRoutes);
 router.use('/nurses', nurseRoutes);
 router.use('/assets', assetRoutes);
 router.use('/expenses', expenseRoutes);
+router.use('/settings', settingsRoutes);
+router.use('/charges', chargeRoutes);
+router.use('/payments', paymentRoutes);
+router.use('/refunds', refundRoutes);
+router.use('/cash-closings', cashClosingRoutes);
+router.use('/reports', reportRoutes);
+router.use('/print-jobs', printJobRoutes);
+router.use('/employees', employeeRoutes);
+router.use('/treatment-plans', treatmentPlanRoutes);
 
 module.exports = router;

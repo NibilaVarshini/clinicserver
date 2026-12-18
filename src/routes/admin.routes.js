@@ -4,6 +4,8 @@ const { Router } = require('express');
 const controller = require('../controllers/admin.controller');
 const nurseController = require('../controllers/nurse.controller');
 const schemas = require('../validators/admin.validator');
+const opsController = require('../controllers/admin-ops.controller');
+const opsSchemas = require('../validators/admin-ops.validator');
 const { validateRequest } = require('../middlewares/validation.middleware');
 const { authenticateToken } = require('../middlewares/auth.middleware');
 const { authorizeRoles } = require('../middlewares/role.middleware');
@@ -25,6 +27,16 @@ router.patch(
   '/users/:userId/status',
   validateRequest({ params: schemas.userIdParams, body: schemas.updateStatus }),
   controller.updateUserStatus
+);
+
+// Operations: dashboard, access log and the patient overview / record.
+router.get('/dashboard', opsController.getDashboard);
+router.get('/access-logs', validateRequest({ query: opsSchemas.accessLogsQuery }), opsController.listAccessLogs);
+router.get('/patients/overview', validateRequest({ query: opsSchemas.patientsOverviewQuery }), opsController.getPatientsOverview);
+router.get(
+  '/patients/:patientId/record',
+  validateRequest({ params: opsSchemas.patientIdParams }),
+  opsController.getPatientRecord
 );
 
 module.exports = router;
