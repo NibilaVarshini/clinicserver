@@ -15,6 +15,7 @@ const {
   nextStatusesFor,
 } = require('../config/appointment-status');
 const { isStaff } = require('./actor.service');
+const vitalsService = require('./vitals.service');
 const doctorService = require('./doctor.service');
 const { toOffset, buildPagination } = require('../utils/pagination.util');
 const { conditionBuilder } = require('../utils/query-builder.util');
@@ -80,11 +81,17 @@ function toAppointment(row) {
   };
 }
 
-/** Limits a query to the records the actor may see. Staff see everything. */
+/**
+ * Staff and nurses see every appointment. A nurse is not staff (no booking,
+ * cancelling or status changes) but works across all doctors' patients.
+ */
+const seesAllAppointments = (actor) => isStaff(actor) || actor.role === ROLES.NURSE;
+
+/** Limits a query to the records the actor may see. Staff and nurses see everything. */
 function applyScope(q, actor) {
   if (actor.role === ROLES.PATIENT) q.add('a.patient_id = ?', actor.patientId);
   else if (actor.role === ROLES.DOCTOR) q.add('a.doctor_id = ?', actor.doctorId);
-  else if (!isStaff(actor)) q.add('FALSE');
+  else if (!seesAllAppointments(actor)) q.add('FALSE');
 }
 
 function applyFilters(q, f, now) {
@@ -149,7 +156,7 @@ async function listAll(actor, filters) {
 
 async function listToday(actor, { status, doctor_id }) {
   const filters = { period: 'today', status };
-  if (isStaff(actor) && doctor_id) filters.doctor_id = doctor_id;
+  if (seesAllAppointments(actor) && doctor_id) filters.doctor_id = doctor_id;
   const { rows, now } = await listAll(actor, filters);
 
   const byStatus = {};
@@ -163,7 +170,7 @@ async function getCalendar(actor, { from_date, to_date, doctor_id, status, inclu
     throw AppError.badRequest(`The calendar range can be at most ${MAX_CALENDAR_DAYS} days`);
   }
   const filters = { from_date, to_date, status, exclude_cancelled: !include_cancelled && !status };
-  if (isStaff(actor) && doctor_id) filters.doctor_id = doctor_id;
+  if (seesAllAppointments(actor) && doctor_id) filters.doctor_id = doctor_id;
   const { rows } = await listAll(actor, filters);
 
   const calendar = {};
@@ -191,7 +198,7 @@ async function findScoped(client, actor, appointmentId, { forUpdate = false } = 
 async function getAppointmentDetails(actor, appointmentId, client = db) {
   const row = await findScoped(client, actor, appointmentId);
 
-  const [extra, history, reschedules, consultation] = await Promise.all([
+  const [extra, history, reschedules, consultation, vitals] = await Promise.all([
     client.query(
       `SELECT pu.email AS patient_email, pp.gender AS patient_gender, pp.date_of_birth AS patient_date_of_birth,
               dp.qualification, dp.experience_years, dp.consultation_fee, du.profile_image AS doctor_profile_image,
@@ -221,6 +228,7 @@ async function getAppointmentDetails(actor, appointmentId, client = db) {
       [appointmentId]
     ),
     client.query('SELECT consultation_id, status FROM consultations WHERE appointment_id = $1', [appointmentId]),
+    vitalsService.appointmentVitals(client, appointmentId),
   ]);
 
   const x = extra.rows[0];
@@ -245,7 +253,48 @@ async function getAppointmentDetails(actor, appointmentId, client = db) {
     c && (actor.role !== ROLES.PATIENT || c.status === 'Completed')
       ? { consultation_id: c.consultation_id, status: c.status }
       : null;
+  // Vitals follow the same rule: a patient sees them once the consultation is completed.
+  appointment.vitals = actor.role !== ROLES.PATIENT || (c && c.status === 'Completed') ? vitals : null;
   return appointment;
+}
+
+/**
+ * PUT /appointments/:id/vitals. The nurse records vitals after check-in and
+ * before the doctor starts the consultation; one row per appointment, updated
+ * with the fields sent. An Admin may also correct them while the appointment
+ * is In Consultation: then the consultation's own vitals row is updated, so
+ * the doctor sees the correction.
+ */
+async function recordVitals(actor, appointmentId, vitals) {
+  await db.withTransaction(async (client) => {
+    const { rows } = await client.query(
+      'SELECT appointment_id, patient_id, status FROM appointments WHERE appointment_id = $1 FOR UPDATE',
+      [appointmentId]
+    );
+    const appointment = rows[0];
+    if (!appointment) throw AppError.notFound('Appointment not found');
+
+    const consultation = await client.query('SELECT consultation_id FROM consultations WHERE appointment_id = $1', [
+      appointmentId,
+    ]);
+    const consultationId = consultation.rows[0] ? consultation.rows[0].consultation_id : null;
+
+    const beforeConsultation = appointment.status === STATUS.CHECKED_IN && !consultationId;
+    const adminDuringConsultation = actor.role === ROLES.ADMIN && appointment.status === STATUS.IN_CONSULTATION;
+    if (!beforeConsultation && !adminDuringConsultation) {
+      throw AppError.conflict('Vitals can only be recorded after check-in and before the consultation starts');
+    }
+
+    if (consultationId) {
+      await vitalsService.saveVitals(client, consultationId, appointment.patient_id, vitals, {
+        appointmentId: appointment.appointment_id,
+        recordedBy: actor.userId,
+      });
+    } else {
+      await vitalsService.saveAppointmentVitals(client, appointment, vitals, actor.userId);
+    }
+  });
+  return vitalsService.appointmentVitals(db, appointmentId);
 }
 
 // ---------------------------------------------------------------------------
@@ -662,5 +711,6 @@ module.exports = {
   rescheduleAppointment,
   cancelAppointment,
   updateStatus,
+  recordVitals,
   insertHistory,
 };

@@ -27,6 +27,7 @@ const PATIENT_PROFILE_COLUMNS = `
   emergency_contact_name, emergency_contact_phone, created_at`;
 
 const RECEPTIONIST_PROFILE_COLUMNS = 'receptionist_id, shift, joined_on, created_at, updated_at';
+const NURSE_PROFILE_COLUMNS = 'nurse_id, shift, joined_on, created_at, updated_at';
 
 // ---------------------------------------------------------------------------
 // Lookups
@@ -83,16 +84,17 @@ async function getRoleId(client, roleName) {
 }
 
 /**
- * The user's role-profile ids in one query: { patient_id, doctor_id, receptionist_id }
+ * The user's role-profile ids in one query: { patient_id, doctor_id, receptionist_id, nurse_id }
  * (null for a role the user has no profile for). Clients scope their calls by these.
  */
 async function getProfileIds(userId, client = db) {
   const { rows } = await client.query(
-    `SELECT pp.patient_id, dp.doctor_id, rp.receptionist_id
+    `SELECT pp.patient_id, dp.doctor_id, rp.receptionist_id, np.nurse_id
        FROM users u
        LEFT JOIN patient_profiles pp ON pp.user_id = u.user_id
        LEFT JOIN doctor_profiles dp ON dp.user_id = u.user_id
        LEFT JOIN receptionist_profiles rp ON rp.user_id = u.user_id
+       LEFT JOIN nurse_profiles np ON np.user_id = u.user_id
       WHERE u.user_id = $1`,
     [userId]
   );
@@ -101,6 +103,7 @@ async function getProfileIds(userId, client = db) {
     patient_id: r.patient_id ?? null,
     doctor_id: r.doctor_id ?? null,
     receptionist_id: r.receptionist_id ?? null,
+    nurse_id: r.nurse_id ?? null,
   };
 }
 
@@ -126,6 +129,12 @@ async function getProfiles(userId, roles, client = db) {
       [userId]
     );
     profiles.receptionist = rows[0] || null;
+  }
+  if (roles.includes(ROLES.NURSE)) {
+    const { rows } = await client.query(`SELECT ${NURSE_PROFILE_COLUMNS} FROM nurse_profiles WHERE user_id = $1`, [
+      userId,
+    ]);
+    profiles.nurse = rows[0] || null;
   }
   return profiles;
 }
@@ -174,9 +183,10 @@ async function assignRole(client, userId, roleName) {
 }
 
 /**
- * Creates a staff account (Doctor / Receptionist) with a temporary password.
- * User, role assignment and doctor / receptionist profile are written in one
- * transaction. A receptionist's joined_on defaults to today's clinic date.
+ * Creates a staff account (Doctor / Receptionist / Nurse) with a temporary
+ * password. User, role assignment and the role's profile are written in one
+ * transaction. A receptionist's or nurse's joined_on defaults to today's
+ * clinic date.
  */
 async function createStaffAccount(roleName, data) {
   const temporaryPassword = generateTemporaryPassword();
@@ -229,6 +239,14 @@ async function createStaffAccount(roleName, data) {
         `INSERT INTO receptionist_profiles (user_id, shift, joined_on)
          VALUES ($1, $2, $3)
          RETURNING ${RECEPTIONIST_PROFILE_COLUMNS}`,
+        [user.user_id, data.shift || null, data.joined_on || clinicNow().date]
+      );
+      profile = rows[0];
+    } else if (roleName === ROLES.NURSE) {
+      const { rows } = await client.query(
+        `INSERT INTO nurse_profiles (user_id, shift, joined_on)
+         VALUES ($1, $2, $3)
+         RETURNING ${NURSE_PROFILE_COLUMNS}`,
         [user.user_id, data.shift || null, data.joined_on || clinicNow().date]
       );
       profile = rows[0];

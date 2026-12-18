@@ -27,8 +27,10 @@ const consultationDocs = require('./paths/consultations');
 const prescriptionDocs = require('./paths/prescriptions');
 const medicineDocs = require('./paths/medicines');
 const receptionistDocs = require('./paths/receptionists');
+const nurseDocs = require('./paths/nurses');
 const assetDocs = require('./paths/assets');
 const expenseDocs = require('./paths/expenses');
+const patientChartDocs = require('./paths/patient-chart');
 
 // ---------------------------------------------------------------------------
 // Examples
@@ -182,6 +184,7 @@ const schemas = {
       doctor: { allOf: [ref('DoctorProfile')], nullable: true },
       patient: { allOf: [ref('PatientProfile')], nullable: true },
       receptionist: { allOf: [ref('ReceptionistProfile')], nullable: true },
+      nurse: { allOf: [ref('NurseProfile')], nullable: true },
     },
   },
   UserWithProfiles: {
@@ -219,6 +222,11 @@ const schemas = {
         type: 'integer',
         nullable: true,
         description: 'receptionist_profiles.receptionist_id, null if the user has no receptionist profile',
+      },
+      nurse_id: {
+        type: 'integer',
+        nullable: true,
+        description: 'nurse_profiles.nurse_id, null if the user has no nurse profile',
       },
     },
   },
@@ -341,6 +349,37 @@ const schemas = {
   },
   ResetPasswordRequest: {
     oneOf: [ref('ResetPasswordWithToken'), ref('ResetPasswordWithOtp')],
+  },
+  UpdateMeRequest: {
+    type: 'object',
+    minProperties: 1,
+    description:
+      'Partial update of your own account. Doctor fields need the Doctor active role (422 otherwise). ' +
+      'email, password, roles, active_role, is_active, profile_image and consultation_fee are rejected (422): ' +
+      'email changes stay with the Admin and the photo goes through POST /auth/me/photo.',
+    properties: {
+      full_name: fields.fullName,
+      phone: fields.phone,
+      specialization: { type: 'string', minLength: 2, maxLength: 150, description: 'Doctor only' },
+      qualification: { type: 'string', minLength: 2, maxLength: 200, description: 'Doctor only' },
+      experience_years: { type: 'integer', minimum: 0, maximum: 70, description: 'Doctor only' },
+      registration_number: { type: 'string', minLength: 3, maxLength: 100, description: 'Doctor only; unique' },
+    },
+  },
+  PhotoUploadRequest: {
+    type: 'object',
+    required: ['file'],
+    properties: {
+      file: {
+        type: 'string',
+        format: 'binary',
+        description: 'JPEG, PNG or WebP, at most 4 MB. The type is checked from the file contents.',
+      },
+    },
+  },
+  ProfileImage: {
+    type: 'object',
+    properties: { profile_image: { type: 'string', format: 'uri', nullable: true } },
   },
   VerifyOtpResult: {
     type: 'object',
@@ -688,6 +727,74 @@ const paths = {
         404: responseRef('NotFound'),
       },
     },
+    put: {
+      tags: ['Auth'],
+      summary: 'Update my profile (any role)',
+      description:
+        'Name and phone for every user; with the Doctor active role also specialization, qualification, ' +
+        'experience_years and registration_number. Returns the same payload as GET /auth/me. Tokens are not reissued.',
+      operationId: 'updateMe',
+      security: bearer,
+      requestBody: jsonBody('UpdateMeRequest', { full_name: 'Dr. Kavya Raman', qualification: 'MPT (Ortho)' }),
+      responses: {
+        200: success('Updated current user', ref('CurrentUser')),
+        ...authResponses,
+        404: responseRef('NotFound'),
+        409: errorResponse('Phone or registration number already used', {
+          success: false,
+          message: 'An account with these details already exists',
+          errors: [{ field: 'registration_number', message: 'Registration number is already in use' }],
+        }),
+        422: errorResponse('Invalid or forbidden field', {
+          success: false,
+          message: 'Validation failed',
+          errors: [{ field: 'qualification', message: 'Only doctors can set this field', location: 'body' }],
+        }),
+      },
+    },
+  },
+  '/auth/me/photo': {
+    post: {
+      tags: ['Auth'],
+      summary: 'Upload my profile photo (any role)',
+      description:
+        'Stored in Vercel Blob as a public image; users.profile_image is set to its URL. ' +
+        'The previous photo is deleted afterwards if it was stored by this server.',
+      operationId: 'uploadMyPhoto',
+      security: bearer,
+      requestBody: { required: true, content: { 'multipart/form-data': { schema: ref('PhotoUploadRequest') } } },
+      responses: {
+        200: success('New photo URL', ref('ProfileImage'), {
+          example: {
+            success: true,
+            message: 'Profile photo updated successfully',
+            data: { profile_image: 'https://abc123.public.blob.vercel-storage.com/users/12/avatar-Xy12.jpg' },
+          },
+        }),
+        400: responseRef('BadRequest'),
+        ...authResponses,
+        413: patientChartDocs.tooLarge,
+        422: errorResponse('Missing file or unsupported type', {
+          success: false,
+          message: 'Unsupported file type',
+          errors: [{ field: 'file', message: 'Only JPEG, PNG and WebP images are accepted', location: 'body' }],
+        }),
+        503: patientChartDocs.storageUnavailable,
+      },
+    },
+    delete: {
+      tags: ['Auth'],
+      summary: 'Remove my profile photo (any role)',
+      operationId: 'deleteMyPhoto',
+      security: bearer,
+      responses: {
+        200: success('Photo removed', ref('ProfileImage'), {
+          example: { success: true, message: 'Profile photo removed successfully', data: { profile_image: null } },
+        }),
+        ...authResponses,
+        503: patientChartDocs.storageUnavailable,
+      },
+    },
   },
   '/auth/change-password': {
     post: {
@@ -806,6 +913,29 @@ const paths = {
       },
     },
   },
+  '/admin/nurses': {
+    post: {
+      tags: ['Admin'],
+      summary: 'Create a nurse account',
+      description:
+        'The server generates a temporary password, returns it once and e-mails it; the nurse must change it at ' +
+        'first login. Same as POST /nurses.',
+      operationId: 'createNurse',
+      security: bearer,
+      requestBody: jsonBody('CreateNurseRequest', {
+        full_name: 'Priya N',
+        email: 'nurse@physio.com',
+        phone: '+919900077889',
+        shift: 'Morning (8 AM – 2 PM)',
+      }),
+      responses: {
+        201: success('Nurse created', ref('NurseCreatedResult')),
+        ...authResponses,
+        409: responseRef('Conflict'),
+        422: responseRef('ValidationError'),
+      },
+    },
+  },
   '/admin/users': {
     get: {
       tags: ['Admin'],
@@ -914,6 +1044,12 @@ module.exports = {
     { name: 'Admin', description: 'Staff accounts and user management (Admin role only)' },
     { name: 'Patients', description: 'Patient registration, profiles and appointment history' },
     {
+      name: 'Patient chart',
+      description:
+        'Assessment, re-evaluations, follow-ups, notes, medical documents, allergies and medical history ' +
+        '(Admin, treating Doctor; Patient read-only; no Receptionist access)',
+    },
+    {
       name: 'Doctors',
       description: 'Doctor list and details, account management (Admin), weekly availability and bookable slots',
     },
@@ -923,6 +1059,7 @@ module.exports = {
     { name: 'Prescriptions', description: 'Medicines prescribed in a consultation, with revision history' },
     { name: 'Medicines', description: 'Medicine catalogue used for prescribing' },
     { name: 'Receptionists', description: 'Receptionist accounts and work details (Admin role only)' },
+    { name: 'Nurses', description: 'Nurse accounts and work details (Admin role only)' },
     { name: 'Assets', description: 'Clinic equipment, maintenance schedule and repair log (Admin role only)' },
     { name: 'Expenses', description: 'Clinic spending, including expenses created from repairs (Admin role only)' },
     { name: 'System', description: 'Operational endpoints' },
@@ -940,8 +1077,10 @@ module.exports = {
       ...prescriptionDocs.schemas,
       ...medicineDocs.schemas,
       ...receptionistDocs.schemas,
+      ...nurseDocs.schemas,
       ...assetDocs.schemas,
       ...expenseDocs.schemas,
+      ...patientChartDocs.schemas,
     },
     responses,
   },
@@ -954,7 +1093,9 @@ module.exports = {
     ...prescriptionDocs.paths,
     ...medicineDocs.paths,
     ...receptionistDocs.paths,
+    ...nurseDocs.paths,
     ...assetDocs.paths,
     ...expenseDocs.paths,
+    ...patientChartDocs.paths,
   },
 };

@@ -3,6 +3,7 @@
 const { Joi, isoDate, time, id } = require('./common.validator');
 const { paginationQuery } = require('../utils/pagination.util');
 const { ALL_STATUSES } = require('../config/appointment-status');
+const { vitals } = require('./consultation.validator');
 
 const dateRange = (schema) =>
   schema.custom((value, helpers) =>
@@ -85,8 +86,12 @@ const updateStatus = Joi.object({
   remarks: Joi.string().trim().max(500).allow(''),
 });
 
+/** PUT /appointments/:id/vitals: the consultation vitals rules, at least one field. */
+const appointmentVitals = vitals.min(1).messages({ 'object.min': 'Send at least one vital' });
+
 module.exports = {
   appointmentIdParams,
+  appointmentVitals,
   bookAppointment,
   listAppointmentsQuery,
   myAppointmentsQuery,

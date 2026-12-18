@@ -38,6 +38,11 @@ const receptionistFields = {
 
 const createReceptionist = Joi.object({ ...staffBase, ...receptionistFields });
 
+/** Nurse work details (nurse_profiles): the same rules as a receptionist's. */
+const nurseFields = { ...receptionistFields };
+
+const createNurse = Joi.object({ ...staffBase, ...nurseFields });
+
 const userIdParams = Joi.object({
   userId: Joi.number().integer().positive().required(),
 });
@@ -60,6 +65,8 @@ module.exports = {
   receptionistFields,
   createDoctor,
   createReceptionist,
+  nurseFields,
+  createNurse,
   userIdParams,
   listUsersQuery,
   updateStatus,

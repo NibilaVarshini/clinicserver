@@ -58,7 +58,14 @@ async function updateStatus(req, res) {
   return sendSuccess(res, { message: `Appointment status updated to ${data.status}`, data });
 }
 
+async function recordVitals(req, res) {
+  const actor = await resolveActor(req.user);
+  const data = await appointmentService.recordVitals(actor, req.params.appointmentId, req.body);
+  return sendSuccess(res, { message: 'Vitals recorded successfully', data });
+}
+
 module.exports = {
+  recordVitals,
   bookAppointment,
   listAppointments,
   myAppointments,

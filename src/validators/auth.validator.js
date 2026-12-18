@@ -13,6 +13,7 @@ const {
   forbiddenRoleFields,
 } = require('./common.validator');
 const { ALL_ROLES } = require('../config/roles');
+const { doctorFields } = require('./admin.validator');
 
 const confirmPassword = (ref) =>
   Joi.string()
@@ -91,7 +92,35 @@ const resetPassword = Joi.object({
     'object.and': 'email and otp must be provided together',
   });
 
+/** Professional details a doctor may edit on their own profile (the fee is set by the clinic). */
+const { specialization, qualification, experience_years, registration_number } = doctorFields;
+const OWN_DOCTOR_FIELDS = Object.freeze(['specialization', 'qualification', 'experience_years', 'registration_number']);
+
+/**
+ * PUT /auth/me: partial update of the caller's own account. Doctor fields are
+ * accepted only with the Doctor active role (checked in the service, 422).
+ * Email changes stay with the Admin; the photo goes through /auth/me/photo.
+ */
+const updateMe = Joi.object({
+  full_name: fullName,
+  phone,
+  specialization,
+  qualification,
+  experience_years,
+  registration_number,
+  email: Joi.any().forbidden(),
+  password: Joi.any().forbidden(),
+  active_role: Joi.any().forbidden(),
+  profile_image: Joi.any().forbidden().messages({ 'any.unknown': 'Upload the photo with POST /auth/me/photo' }),
+  consultation_fee: Joi.any().forbidden().messages({ 'any.unknown': 'consultation_fee is set by the clinic' }),
+  ...forbiddenRoleFields,
+})
+  .min(1)
+  .messages({ 'object.min': 'Send at least one field to update' });
+
 module.exports = {
+  OWN_DOCTOR_FIELDS,
+  updateMe,
   register,
   login,
   refreshToken,

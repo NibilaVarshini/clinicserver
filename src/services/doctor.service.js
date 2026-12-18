@@ -156,6 +156,19 @@ function setClause(body, fields, transform = {}) {
   return { sets, values };
 }
 
+/** 409 when another doctor already uses this registration number (case-insensitive). */
+async function assertUniqueRegistrationNumber(client, registrationNumber, excludeDoctorId) {
+  const { rowCount } = await client.query(
+    'SELECT 1 FROM doctor_profiles WHERE LOWER(registration_number) = LOWER($1) AND doctor_id <> $2',
+    [registrationNumber, excludeDoctorId]
+  );
+  if (rowCount) {
+    throw AppError.conflict('An account with these details already exists', [
+      { field: 'registration_number', message: 'Registration number is already in use' },
+    ]);
+  }
+}
+
 /** Partial update of account (users) and professional details (doctor_profiles). */
 async function updateDoctor(doctorId, body) {
   await db.withTransaction(async (client) => {
@@ -170,15 +183,7 @@ async function updateDoctor(doctorId, body) {
       body.registration_number &&
       body.registration_number.toLowerCase() !== (current.registration_number || '').toLowerCase()
     ) {
-      const { rowCount } = await client.query(
-        'SELECT 1 FROM doctor_profiles WHERE LOWER(registration_number) = LOWER($1) AND doctor_id <> $2',
-        [body.registration_number, current.doctor_id]
-      );
-      if (rowCount) {
-        throw AppError.conflict('An account with these details already exists', [
-          { field: 'registration_number', message: 'Registration number is already in use' },
-        ]);
-      }
+      await assertUniqueRegistrationNumber(client, body.registration_number, current.doctor_id);
     }
 
     const profile = setClause(body, PROFILE_FIELDS);
@@ -362,6 +367,7 @@ module.exports = {
   getDoctorRecord,
   getDoctorForViewer,
   createDoctor,
+  assertUniqueRegistrationNumber,
   updateDoctor,
   setDoctorStatus,
   getAvailability,

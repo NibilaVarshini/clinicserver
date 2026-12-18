@@ -8,7 +8,7 @@ const { authenticateToken } = require('../middlewares/auth.middleware');
 const { authorizeActiveRole } = require('../middlewares/role.middleware');
 const { ROLES } = require('../config/roles');
 
-const { ADMIN, RECEPTIONIST, DOCTOR, PATIENT } = ROLES;
+const { ADMIN, RECEPTIONIST, DOCTOR, PATIENT, NURSE } = ROLES;
 const params = { params: schemas.appointmentIdParams };
 const router = Router();
 
@@ -22,7 +22,7 @@ router.post(
 );
 router.get(
   '/',
-  authorizeActiveRole(ADMIN, RECEPTIONIST),
+  authorizeActiveRole(ADMIN, RECEPTIONIST, NURSE),
   validateRequest({ query: schemas.listAppointmentsQuery }),
   controller.listAppointments
 );
@@ -36,7 +36,7 @@ router.get(
 );
 router.get(
   '/today',
-  authorizeActiveRole(ADMIN, RECEPTIONIST, DOCTOR),
+  authorizeActiveRole(ADMIN, RECEPTIONIST, DOCTOR, NURSE),
   validateRequest({ query: schemas.todayQuery }),
   controller.todayAppointments
 );
@@ -50,9 +50,16 @@ router.get(
 // Record-level scope (own patient / assigned doctor) is enforced in the service.
 router.get(
   '/:appointmentId',
-  authorizeActiveRole(ADMIN, RECEPTIONIST, DOCTOR, PATIENT),
+  authorizeActiveRole(ADMIN, RECEPTIONIST, DOCTOR, NURSE, PATIENT),
   validateRequest(params),
   controller.getAppointment
+);
+// Vitals recorded after check-in, before the consultation (pre-filled for the doctor).
+router.put(
+  '/:appointmentId/vitals',
+  authorizeActiveRole(ADMIN, NURSE),
+  validateRequest({ ...params, body: schemas.appointmentVitals }),
+  controller.recordVitals
 );
 router.patch(
   '/:appointmentId/reschedule',

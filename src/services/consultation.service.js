@@ -9,6 +9,7 @@ const {
   CONSULTABLE_APPOINTMENT_STATUSES,
 } = require('../config/consultation-status');
 const { insertHistory } = require('./appointment.service');
+const { VITAL_FIELDS, blankToNull, latestVitals, saveVitals, linkToConsultation } = require('./vitals.service');
 const { toOffset, buildPagination } = require('../utils/pagination.util');
 const { conditionBuilder } = require('../utils/query-builder.util');
 const { buildVersionHistory } = require('../utils/version-history.util');
@@ -24,7 +25,6 @@ const TEXT_FIELDS = Object.freeze([
   'doctor_notes',
   'treatment_recommendations',
 ]);
-const VITAL_FIELDS = Object.freeze(['blood_pressure', 'pulse_rate', 'temperature', 'weight', 'height', 'pain_level']);
 
 // ---------------------------------------------------------------------------
 // Shared query and mapping
@@ -68,8 +68,6 @@ const symptomsFromText = (value) =>
         .map((s) => s.trim())
         .filter(Boolean)
     : [];
-
-const blankToNull = (v) => (v === '' ? null : v);
 
 function vitalsFrom(row) {
   const v = Object.fromEntries(VITAL_FIELDS.map((f) => [f, row[f] ?? null]));
@@ -236,43 +234,6 @@ async function lockForWrite(client, actor, consultationId) {
   return row;
 }
 
-async function latestVitals(client, consultationId) {
-  const { rows } = await client.query(
-    `SELECT vital_id, ${VITAL_FIELDS.join(', ')} FROM patient_vitals
-      WHERE consultation_id = $1 ORDER BY recorded_at DESC, vital_id DESC LIMIT 1`,
-    [consultationId]
-  );
-  return rows[0] || null;
-}
-
-/**
- * Stores the consultation's vitals. One row per consultation: an existing
- * row is updated with the fields sent (others kept), otherwise one is inserted.
- */
-async function saveVitals(client, consultationId, patientId, vitals) {
-  if (!vitals) return;
-  const values = Object.fromEntries(
-    VITAL_FIELDS.filter((f) => vitals[f] !== undefined).map((f) => [f, blankToNull(vitals[f])])
-  );
-  const keys = Object.keys(values);
-  if (!keys.length) return;
-
-  const existing = await latestVitals(client, consultationId);
-  if (existing) {
-    const sets = keys.map((k, i) => `${k} = $${i + 1}`);
-    await client.query(
-      `UPDATE patient_vitals SET ${sets.join(', ')}, recorded_at = NOW() WHERE vital_id = $${keys.length + 1}`,
-      [...keys.map((k) => values[k]), existing.vital_id]
-    );
-  } else {
-    const cols = ['consultation_id', 'patient_id', ...keys];
-    await client.query(
-      `INSERT INTO patient_vitals (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`,
-      [consultationId, patientId, ...keys.map((k) => values[k])]
-    );
-  }
-}
-
 /** Column values for the clinical fields present in `body`. */
 function clinicalColumns(body) {
   const cols = {};
@@ -357,7 +318,13 @@ async function createConsultation(actor, body) {
     );
     const id = inserted.rows[0].consultation_id;
 
-    await saveVitals(client, id, appointment.patient_id, body.vitals);
+    // Vitals the nurse recorded after check-in become this consultation's;
+    // saveVitals then changes only the fields the doctor sent.
+    await linkToConsultation(client, appointment.appointment_id, id);
+    await saveVitals(client, id, appointment.patient_id, body.vitals, {
+      appointmentId: appointment.appointment_id,
+      recordedBy: actor.userId,
+    });
 
     if (appointment.status === APPOINTMENT_STATUS.CHECKED_IN) {
       await moveAppointment(client, appointment, APPOINTMENT_STATUS.IN_CONSULTATION, actor, 'Consultation started');
@@ -416,7 +383,10 @@ async function updateConsultation(actor, consultationId, body) {
       [...names.map((n) => cols[n]), row.consultation_id]
     );
 
-    await saveVitals(client, row.consultation_id, row.patient_id, body.vitals);
+    await saveVitals(client, row.consultation_id, row.patient_id, body.vitals, {
+      appointmentId: row.appointment_id,
+      recordedBy: actor.userId,
+    });
   });
 
   return getConsultationDetails(actor, consultationId);

@@ -65,6 +65,10 @@ const schema = Joi.object({
 
   // Swagger UI at /api-docs. Unset or blank = enabled outside production.
   SWAGGER_ENABLED: Joi.boolean().truthy('true').falsy('false').empty(''),
+
+  // Vercel Blob (patient documents, profile photos). Optional: without it the
+  // server still starts and the upload / download routes return 503.
+  BLOB_READ_WRITE_TOKEN: Joi.string().trim().allow('').default(''),
 }).unknown(true);
 
 const { value, error } = schema.validate(process.env, { abortEarly: false, convert: true });
@@ -153,6 +157,11 @@ const env = Object.freeze({
   },
 
   swaggerEnabled: value.SWAGGER_ENABLED ?? value.NODE_ENV !== 'production',
+
+  blob: {
+    token: value.BLOB_READ_WRITE_TOKEN,
+    enabled: Boolean(value.BLOB_READ_WRITE_TOKEN),
+  },
 });
 
 module.exports = env;

@@ -5,6 +5,7 @@ const controller = require('../controllers/auth.controller');
 const schemas = require('../validators/auth.validator');
 const { validateRequest } = require('../middlewares/validation.middleware');
 const { authenticateToken } = require('../middlewares/auth.middleware');
+const { requireBlobStorage, uploadSingleFile, requireFile } = require('../middlewares/upload.middleware');
 const {
   loginLimiter,
   loginIpLimiter,
@@ -36,6 +37,10 @@ router.post(
 // Authenticated
 router.post('/logout', authenticateToken, validateRequest({ body: schemas.logout }), controller.logout);
 router.get('/me', authenticateToken, controller.me);
+router.put('/me', authenticateToken, validateRequest({ body: schemas.updateMe }), controller.updateMe);
+// Any authenticated user. multer runs after authentication, so anonymous callers never get a file buffered.
+router.post('/me/photo', authenticateToken, requireBlobStorage, uploadSingleFile, requireFile, controller.uploadMyPhoto);
+router.delete('/me/photo', authenticateToken, requireBlobStorage, controller.deleteMyPhoto);
 router.post(
   '/change-password',
   authenticateToken,

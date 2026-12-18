@@ -115,6 +115,7 @@ const listConsultationsQuery = dateRange(
 );
 
 module.exports = {
+  vitals,
   consultationIdParams,
   createConsultation,
   updateConsultation,

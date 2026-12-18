@@ -29,6 +29,8 @@ const examplePatient = {
   address: 'Chennai',
   emergency_contact_name: 'David',
   emergency_contact_phone: '9876543211',
+  allergies: ['Penicillin'],
+  medical_history: ['Type 2 diabetes'],
   is_active: true,
   account_status: 'active',
   must_change_password: true,
@@ -54,6 +56,8 @@ const schemas = {
       address: { type: 'string' },
       emergency_contact_name: { type: 'string' },
       emergency_contact_phone: { type: 'string' },
+      allergies: { type: 'array', items: { type: 'string' }, description: 'Never null' },
+      medical_history: { type: 'array', items: { type: 'string' }, description: 'Past conditions. Never null' },
       is_active: { type: 'boolean' },
       account_status: { type: 'string', enum: ['active', 'inactive'] },
       must_change_password: { type: 'boolean' },
@@ -144,6 +148,18 @@ const schemas = {
       address: { type: 'string', minLength: 5, maxLength: 500 },
       emergency_contact_name: fields.fullName,
       emergency_contact_phone: fields.phone,
+      allergies: {
+        type: 'array',
+        maxItems: 50,
+        items: { type: 'string', minLength: 1, maxLength: 150 },
+        description: 'Replaces the stored list. Duplicates are removed case-insensitively (first spelling kept).',
+      },
+      medical_history: {
+        type: 'array',
+        maxItems: 50,
+        items: { type: 'string', minLength: 1, maxLength: 150 },
+        description: 'Replaces the stored list. Same rules as allergies.',
+      },
     },
   },
 };
@@ -178,9 +194,9 @@ const paths = {
     },
     get: {
       tags: ['Patients'],
-      summary: 'List and search patients (Admin, Receptionist, Doctor)',
+      summary: 'List and search patients (Admin, Receptionist, Nurse, Doctor)',
       description:
-        'Admin and Receptionist see every patient. A Doctor sees only patients who have at least one ' +
+        'Admin, Receptionist and Nurse see every patient. A Doctor sees only patients who have at least one ' +
         'non-cancelled appointment with them.',
       operationId: 'listPatients',
       security: bearer,
@@ -238,7 +254,7 @@ const paths = {
       tags: ['Patients'],
       summary: 'Get a patient',
       description:
-        'Admin and Receptionist: any patient. Doctor: only patients they have a non-cancelled appointment with. ' +
+        'Admin, Receptionist and Nurse: any patient. Doctor: only patients they have a non-cancelled appointment with. ' +
         'Patient: only themselves. Anything else returns 404.',
       operationId: 'getPatient',
       security: bearer,
@@ -250,7 +266,7 @@ const paths = {
     },
     put: {
       tags: ['Patients'],
-      summary: 'Update patient details (Admin, Receptionist, own Patient)',
+      summary: 'Update patient details (Admin, Receptionist, Doctor for their own patients, own Patient)',
       operationId: 'updatePatient',
       security: bearer,
       requestBody: jsonBody('UpdatePatientRequest', { address: '42 Anna Salai, Chennai', phone: '9876500000' }),

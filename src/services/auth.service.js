@@ -11,6 +11,11 @@ const userService = require('./user.service');
 const patientService = require('./patient.service');
 const tokenService = require('./token.service');
 const mailService = require('./mail.service');
+const doctorService = require('./doctor.service');
+const blobService = require('./blob.service');
+const { ROLES } = require('../config/roles');
+const { IMAGE_TYPES, detectFileType } = require('../utils/file-type.util');
+const { OWN_DOCTOR_FIELDS } = require('../validators/auth.validator');
 
 const INVALID_CREDENTIALS = 'Invalid email or password';
 const INVALID_OTP = 'Invalid or expired OTP';
@@ -22,7 +27,7 @@ const otpPepper = sha256(`otp-pepper:${env.jwt.refreshSecret}`);
 const hashOtp = (otpId, otp) => sha256(`${otpPepper}:${otpId}:${otp}`);
 
 /**
- * profileIds ({ patient_id, doctor_id, receptionist_id }) lets clients scope
+ * profileIds ({ patient_id, doctor_id, receptionist_id, nurse_id }) lets clients scope
  * their calls (e.g. GET /patients/:patientId) without guessing from user_id.
  */
 function buildAuthPayload(user, activeRole, tokens, profileIds = {}) {
@@ -39,6 +44,7 @@ function buildAuthPayload(user, activeRole, tokens, profileIds = {}) {
       patient_id: profileIds.patient_id ?? null,
       doctor_id: profileIds.doctor_id ?? null,
       receptionist_id: profileIds.receptionist_id ?? null,
+      nurse_id: profileIds.nurse_id ?? null,
     },
     ...tokens,
   };
@@ -162,6 +168,116 @@ async function getMe(userId, activeRole) {
     account_status: user.is_active ? 'active' : 'inactive',
     profiles,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Own profile
+// ---------------------------------------------------------------------------
+
+/** "col = $n" pairs for the fields present in `body`, numbered from $1. */
+function setClause(fields, body) {
+  const present = fields.filter((f) => body[f] !== undefined);
+  return { sets: present.map((f, i) => `${f} = $${i + 1}`), values: present.map((f) => body[f]) };
+}
+
+/**
+ * PUT /auth/me: name and phone for everyone; with the Doctor active role also
+ * the professional details. One transaction. Tokens are not reissued: the API
+ * never reads these fields from the access token.
+ */
+async function updateMe(userId, activeRole, body) {
+  const doctorFields = OWN_DOCTOR_FIELDS.filter((f) => body[f] !== undefined);
+  if (doctorFields.length && activeRole !== ROLES.DOCTOR) {
+    throw AppError.validation(
+      doctorFields.map((field) => ({ field, message: 'Only doctors can set this field', location: 'body' }))
+    );
+  }
+
+  await db.withTransaction(async (client) => {
+    const { rows } = await client.query('SELECT user_id, phone FROM users WHERE user_id = $1 FOR UPDATE', [userId]);
+    if (!rows[0]) throw AppError.notFound('User not found');
+    if (body.phone && body.phone !== rows[0].phone) {
+      await userService.assertUniqueContact(client, { phone: body.phone }, userId);
+    }
+
+    if (doctorFields.length) {
+      const { rows: doctorRows } = await client.query(
+        'SELECT doctor_id, registration_number FROM doctor_profiles WHERE user_id = $1 FOR UPDATE',
+        [userId]
+      );
+      const doctor = doctorRows[0];
+      if (!doctor) throw AppError.forbidden('No doctor profile is linked to this account. Please contact the clinic.');
+      if (
+        body.registration_number &&
+        body.registration_number.toLowerCase() !== (doctor.registration_number || '').toLowerCase()
+      ) {
+        await doctorService.assertUniqueRegistrationNumber(client, body.registration_number, doctor.doctor_id);
+      }
+      const profile = setClause(doctorFields, body);
+      await client.query(
+        `UPDATE doctor_profiles SET ${profile.sets.join(', ')} WHERE doctor_id = $${profile.values.length + 1}`,
+        [...profile.values, doctor.doctor_id]
+      );
+    }
+
+    const user = setClause(['full_name', 'phone'], body);
+    await client.query(
+      `UPDATE users SET ${[...user.sets, 'updated_at = NOW()'].join(', ')} WHERE user_id = $${user.values.length + 1}`,
+      [...user.values, userId]
+    );
+  });
+
+  return getMe(userId, activeRole);
+}
+
+/** Sets users.profile_image and returns the previous value. */
+async function replaceProfileImage(userId, url) {
+  return db.withTransaction(async (client) => {
+    const { rows } = await client.query('SELECT profile_image FROM users WHERE user_id = $1 FOR UPDATE', [userId]);
+    if (!rows[0]) throw AppError.notFound('User not found');
+    await client.query('UPDATE users SET profile_image = $1, updated_at = NOW() WHERE user_id = $2', [url, userId]);
+    return rows[0].profile_image;
+  });
+}
+
+/** Deletes a previous photo only when it is on our Blob store; external URLs are left alone. */
+async function discardOldPhoto(previousUrl, currentUrl) {
+  if (previousUrl && previousUrl !== currentUrl && blobService.isOwnBlobUrl(previousUrl)) {
+    await blobService.remove(previousUrl);
+  }
+}
+
+/**
+ * POST /auth/me/photo: uploads a JPEG / PNG / WebP (checked by its bytes) as
+ * a public blob, stores its URL, and only after that commit deletes the
+ * previous photo.
+ */
+async function setMyPhoto(userId, file) {
+  const contentType = detectFileType(file.buffer, IMAGE_TYPES);
+  if (!contentType) {
+    throw AppError.validation(
+      [{ field: 'file', message: 'Only JPEG, PNG and WebP images are accepted', location: 'body' }],
+      'Unsupported file type'
+    );
+  }
+
+  const blob = await blobService.upload(`users/${userId}/avatar`, file.buffer, contentType, blobService.ACCESS.AVATAR);
+  let previous;
+  try {
+    previous = await replaceProfileImage(userId, blob.url);
+  } catch (err) {
+    await blobService.remove(blob.url);
+    throw err;
+  }
+  await discardOldPhoto(previous, blob.url);
+  return { profile_image: blob.url };
+}
+
+/** DELETE /auth/me/photo: clears profile_image, then deletes the blob if it was ours. */
+async function clearMyPhoto(userId) {
+  const previous = await replaceProfileImage(userId, null);
+  await discardOldPhoto(previous, null);
+  return { profile_image: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -325,6 +441,9 @@ module.exports = {
   refreshTokens,
   logout,
   getMe,
+  updateMe,
+  setMyPhoto,
+  clearMyPhoto,
   changePassword,
   forgotPassword,
   verifyOtp,

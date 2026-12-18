@@ -37,6 +37,21 @@ async function me(req, res) {
   return sendSuccess(res, { message: 'User fetched successfully', data });
 }
 
+async function updateMe(req, res) {
+  const data = await authService.updateMe(req.user.user_id, req.user.active_role, req.body);
+  return sendSuccess(res, { message: 'Profile updated successfully', data });
+}
+
+async function uploadMyPhoto(req, res) {
+  const data = await authService.setMyPhoto(req.user.user_id, req.file);
+  return sendSuccess(res, { message: 'Profile photo updated successfully', data });
+}
+
+async function deleteMyPhoto(req, res) {
+  const data = await authService.clearMyPhoto(req.user.user_id);
+  return sendSuccess(res, { message: 'Profile photo removed successfully', data });
+}
+
 async function changePassword(req, res) {
   await authService.changePassword(req.user.user_id, req.body);
   return sendSuccess(res, {
@@ -69,6 +84,9 @@ module.exports = {
   refreshToken,
   logout,
   me,
+  updateMe,
+  uploadMyPhoto,
+  deleteMyPhoto,
   changePassword,
   forgotPassword,
   verifyOtp,

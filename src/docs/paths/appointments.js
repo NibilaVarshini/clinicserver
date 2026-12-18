@@ -125,9 +125,52 @@ const schemas = {
             description: 'The consultation recorded for this appointment (patients see it only once Completed)',
             properties: { consultation_id: { type: 'integer' }, status: { type: 'string' } },
           },
+          vitals: {
+            allOf: [ref('AppointmentVitals')],
+            nullable: true,
+            description:
+              'Latest vitals for this appointment (recorded by the nurse, or with the consultation). ' +
+              'null when none. Patients see them only once the consultation is Completed.',
+          },
         },
       },
     ],
+  },
+  AppointmentVitalsRequest: {
+    type: 'object',
+    minProperties: 1,
+    description: 'At least one vital. Fields not sent are kept; an empty string or null clears a value.',
+    properties: {
+      blood_pressure: { type: 'string', pattern: '^\\d{2,3}/\\d{2,3}$', nullable: true, example: '120/80' },
+      pulse_rate: { type: 'number', minimum: 20, maximum: 250, nullable: true, description: 'beats per minute' },
+      temperature: { type: 'number', minimum: 30, maximum: 45, nullable: true, description: '°C' },
+      weight: { type: 'number', minimum: 0.5, maximum: 500, nullable: true, description: 'kg' },
+      height: { type: 'number', minimum: 20, maximum: 272, nullable: true, description: 'cm' },
+      pain_level: { type: 'integer', minimum: 0, maximum: 10, nullable: true, description: '0 (none) – 10 (worst)' },
+    },
+  },
+  AppointmentVitals: {
+    type: 'object',
+    properties: {
+      blood_pressure: { type: 'string', nullable: true },
+      pulse_rate: { type: 'number', nullable: true },
+      temperature: { type: 'number', nullable: true },
+      weight: { type: 'number', nullable: true },
+      height: { type: 'number', nullable: true },
+      pain_level: { type: 'integer', nullable: true },
+      recorded_at: { type: 'string', format: 'date-time' },
+      recorded_by_name: { type: 'string', nullable: true, description: 'null for rows recorded before the Nurse role' },
+    },
+    example: {
+      blood_pressure: '120/80',
+      pulse_rate: 72,
+      temperature: 36.8,
+      weight: 64,
+      height: 168,
+      pain_level: 4,
+      recorded_at: '2026-12-18T09:12:00',
+      recorded_by_name: 'Priya N',
+    },
   },
   AppointmentList: {
     type: 'object',
@@ -214,7 +257,7 @@ const paths = {
     },
     get: {
       tags: ['Appointments'],
-      summary: 'List all appointments (Admin, Receptionist)',
+      summary: 'List all appointments (Admin, Receptionist, Nurse)',
       operationId: 'listAppointments',
       security: bearer,
       parameters: [
@@ -271,10 +314,13 @@ const paths = {
   '/appointments/today': {
     get: {
       tags: ['Appointments'],
-      summary: "Today's appointments (Admin, Receptionist: all; Doctor: own)",
+      summary: "Today's appointments (Admin, Receptionist, Nurse: all; Doctor: own)",
       operationId: 'todayAppointments',
       security: bearer,
-      parameters: [statusParam, { name: 'doctor_id', in: 'query', description: 'Admin / Receptionist only', schema: { type: 'integer' } }],
+      parameters: [
+        statusParam,
+        { name: 'doctor_id', in: 'query', description: 'Admin / Receptionist / Nurse only', schema: { type: 'integer' } },
+      ],
       responses: {
         200: success('Today, by start time', {
           type: 'object',
@@ -343,7 +389,7 @@ const paths = {
     get: {
       tags: ['Appointments'],
       summary: 'Appointment details with history',
-      description: 'Admin, Receptionist, the assigned Doctor or the owning Patient. Others get 404.',
+      description: 'Admin, Receptionist, Nurse, the assigned Doctor or the owning Patient. Others get 404.',
       operationId: 'getAppointment',
       security: bearer,
       responses: {
@@ -439,6 +485,39 @@ const paths = {
         409: errorResponse('Already in that status, or the slot was taken while cancelled', {
           success: false,
           message: 'The appointment is already "Confirmed"',
+          errors: [],
+        }),
+        422: responseRef('ValidationError'),
+      },
+    },
+  },
+  '/appointments/{appointmentId}/vitals': {
+    parameters: [appointmentIdParam],
+    put: {
+      tags: ['Appointments'],
+      summary: 'Record vitals before the consultation (Nurse, Admin)',
+      description:
+        'The nurse records the patient\'s vitals after check-in. Allowed only while the appointment is Checked In ' +
+        'and has no consultation; an Admin may also correct them while it is In Consultation. One record per ' +
+        'appointment: sending again updates the fields sent. When the doctor starts the consultation, these ' +
+        'vitals become the consultation\'s vitals (pre-filled), and the doctor\'s changes update them.',
+      operationId: 'recordAppointmentVitals',
+      security: bearer,
+      requestBody: jsonBody('AppointmentVitalsRequest', {
+        blood_pressure: '120/80',
+        pulse_rate: 72,
+        temperature: 36.8,
+        weight: 64,
+        height: 168,
+        pain_level: 4,
+      }),
+      responses: {
+        200: success('Vitals recorded', ref('AppointmentVitals')),
+        ...authResponses,
+        404: responseRef('NotFound'),
+        409: errorResponse('Not Checked In, or the consultation has started', {
+          success: false,
+          message: 'Vitals can only be recorded after check-in and before the consultation starts',
           errors: [],
         }),
         422: responseRef('ValidationError'),

@@ -5,13 +5,20 @@ const ROLES = Object.freeze({
   ADMIN: 'Admin',
   DOCTOR: 'Doctor',
   RECEPTIONIST: 'Receptionist',
+  NURSE: 'Nurse',
   PATIENT: 'Patient',
 });
 
 const ALL_ROLES = Object.freeze(Object.values(ROLES));
 
 /** Used to choose the default active role when a user has several. */
-const ROLE_PRIORITY = Object.freeze([ROLES.ADMIN, ROLES.DOCTOR, ROLES.RECEPTIONIST, ROLES.PATIENT]);
+const ROLE_PRIORITY = Object.freeze([
+  ROLES.ADMIN,
+  ROLES.DOCTOR,
+  ROLES.RECEPTIONIST,
+  ROLES.NURSE,
+  ROLES.PATIENT,
+]);
 
 /**
  * Returns `requested` when the user holds it, otherwise the highest-priority

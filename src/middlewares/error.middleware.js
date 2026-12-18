@@ -48,8 +48,15 @@ function translatePgError(err) {
   }
 }
 
-// eslint-disable-next-line no-unused-vars
 function errorHandler(err, req, res, next) {
+  // A streamed response (document download) failed after the bytes started:
+  // no envelope can be sent any more, so let Express close the connection.
+  if (res.headersSent) {
+    // eslint-disable-next-line no-console
+    console.error(`[${new Date().toISOString()}] ${req.method} ${req.originalUrl} (after headers were sent)`, err);
+    return next(err);
+  }
+
   let error = err;
 
   if (!(error instanceof AppError)) {
@@ -57,6 +64,14 @@ function errorHandler(err, req, res, next) {
       error = AppError.badRequest('Malformed JSON in request body');
     } else if (err.type === 'entity.too.large') {
       error = new AppError('Request body is too large', 413);
+    } else if (err.name === 'MulterError') {
+      // Upload routes (multipart/form-data). See middlewares/upload.middleware.js.
+      error =
+        err.code === 'LIMIT_FILE_SIZE'
+          ? new AppError('File is too large (max 4 MB)', 413)
+          : AppError.badRequest(
+              err.code === 'LIMIT_UNEXPECTED_FILE' ? 'Send exactly one file, in the "file" field' : err.message
+            );
     } else if (typeof err.code === 'string' && /^[0-9A-Z]{5}$/.test(err.code)) {
       error = translatePgError(err);
     } else {

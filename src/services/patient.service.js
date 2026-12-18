@@ -19,6 +19,7 @@ const PATIENT_COLUMNS = `
   u.full_name, u.email, u.phone, u.profile_image,
   p.date_of_birth, p.gender, p.blood_group, p.address,
   p.emergency_contact_name, p.emergency_contact_phone,
+  p.allergies, p.medical_history,
   u.is_active, CASE WHEN u.is_active THEN 'active' ELSE 'inactive' END AS account_status,
   u.must_change_password, p.created_at AS registered_at, u.updated_at`;
 
@@ -107,11 +108,12 @@ async function createPatientByStaff(data) {
 
 /**
  * Throws 404 unless the actor may see this patient:
- * staff always; a patient only themselves; a doctor only patients they have
- * a (non-cancelled) appointment with.
+ * staff and nurses always; a patient only themselves; a doctor only patients
+ * they have a (non-cancelled) appointment with. Routes decide which reads a
+ * nurse gets (the basic profile only, never the chart).
  */
 async function assertCanViewPatient(actor, patientId, client = db) {
-  if (isStaff(actor)) return;
+  if (isStaff(actor) || actor.role === ROLES.NURSE) return;
   if (actor.role === ROLES.PATIENT && actor.patientId === patientId) return;
   if (actor.role === ROLES.DOCTOR) {
     const { rowCount } = await client.query(
@@ -125,9 +127,17 @@ async function assertCanViewPatient(actor, patientId, client = db) {
   throw AppError.notFound('Patient not found');
 }
 
-function assertCanEditPatient(actor, patientId) {
+/**
+ * Staff always; a patient only themselves; a doctor only patients they have
+ * a (non-cancelled) appointment with, the same scope as viewing.
+ */
+async function assertCanEditPatient(actor, patientId, client = db) {
   if (isStaff(actor)) return;
   if (actor.role === ROLES.PATIENT && actor.patientId === patientId) return;
+  if (actor.role === ROLES.DOCTOR) {
+    await assertCanViewPatient(actor, patientId, client);
+    return;
+  }
   throw AppError.notFound('Patient not found');
 }
 
@@ -171,7 +181,7 @@ async function getMyProfile(actor) {
 }
 
 /**
- * Paginated patient list. Staff see every patient; a doctor sees only the
+ * Paginated patient list. Staff and nurses see every patient; a doctor sees only the
  * patients they have a non-cancelled appointment with (same rule as
  * assertCanViewPatient).
  */
@@ -185,7 +195,7 @@ async function listPatients(actor, { page, limit, search, gender, is_active, sor
       `EXISTS (SELECT 1 FROM appointments a
                 WHERE a.patient_id = p.patient_id AND a.doctor_id = $${params.length - 1} AND a.status <> $${params.length})`
     );
-  } else if (!isStaff(actor)) {
+  } else if (!isStaff(actor) && actor.role !== ROLES.NURSE) {
     throw AppError.forbidden('You do not have permission to perform this action');
   }
 
@@ -240,6 +250,8 @@ const PROFILE_FIELDS = [
   'address',
   'emergency_contact_name',
   'emergency_contact_phone',
+  'allergies',
+  'medical_history',
 ];
 
 function buildSet(fields, data) {
@@ -254,7 +266,7 @@ function buildSet(fields, data) {
 }
 
 async function updatePatient(actor, patientId, data) {
-  assertCanEditPatient(actor, patientId);
+  await assertCanEditPatient(actor, patientId);
 
   return db.withTransaction(async (client) => {
     const { rows } = await client.query(
@@ -299,6 +311,9 @@ async function updatePatient(actor, patientId, data) {
 }
 
 module.exports = {
+  toIsoDate,
+  assertCanViewPatient,
+  findPatient,
   createPatientRecord,
   createPatientByStaff,
   getPatient,

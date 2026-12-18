@@ -7,8 +7,9 @@ This is the Express.js and PostgreSQL backend for the Physiotherapy Clinic Manag
 - JWT access tokens and rotating refresh tokens
 - logout, current user and change password
 - forgot/reset password with OTP
-- admin-only creation of doctor and receptionist accounts, and user management
+- admin-only creation of doctor, receptionist and nurse accounts, and user management
 - receptionist management for admins: list, search, edit shift and joining date, activate or deactivate
+- nurse accounts (managed by admins, like receptionists) and patient vitals recorded by the nurse after check-in, pre-filled into the doctor's consultation
 - patient management: staff registration, search, profiles and appointment history
 - doctor weekly availability, clinic holidays and bookable time slots
 - appointment booking that cannot double-book a doctor (database-enforced), with rescheduling, cancellation and a role-based status workflow
@@ -88,6 +89,10 @@ BOOKING_MAX_DAYS_AHEAD=90
 
 # Swagger UI at /api-docs. Unset = on in development, off in production.
 SWAGGER_ENABLED=
+
+# Vercel Blob read-write token (patient documents and profile photos). Optional:
+# without it the server starts, and the upload / download / photo routes return 503.
+BLOB_READ_WRITE_TOKEN=
 ```
 
 The server validates the environment at startup. It exits with a clear message if a required variable is missing or a secret is too weak.
@@ -127,7 +132,7 @@ npm run migrate
 | `patient_code_seq` sequence | Unique patient codes such as `PT-2026-000042` |
 | `users.must_change_password` column | Flags temporary passwords set by an admin |
 | `idx_users_lower_email` index | Case-insensitive email lookups |
-| Seeds roles `Admin`, `Doctor`, `Receptionist`, `Patient` | Only if they are missing (`ON CONFLICT DO NOTHING`) |
+| Seeds roles `Admin`, `Doctor`, `Receptionist`, `Patient` (`Nurse` is added by `009`) | Only if they are missing (`ON CONFLICT DO NOTHING`) |
 
 `migrations/002_appointments.sql` is also additive and idempotent. The appointment tables already exist; it only adds what the appointment module needs:
 
@@ -156,6 +161,14 @@ No unique constraint is added to existing data, so rows already in the database 
 
 `migrations/005_assets_expenses.sql` creates `assets`, `expenses` and `asset_repairs`, with indexes for their filters. `asset_repairs.expense_id` links a repair to the expense it created. The allowed categories, statuses and payment modes are CHECK constraints; they must match `src/config/asset-expense.js`.
 
+`migrations/006_patient_chart.sql` adds `allergies` and `medical_history` (`TEXT[]`, default empty) to `patient_profiles`, and creates the patient chart tables: `patient_assessments` (one JSONB assessment per patient, with a `version` counter), `patient_reevaluations`, `patient_follow_ups`, `patient_notes` and `patient_documents` (file metadata; the files themselves are in Vercel Blob). Pain scores 0–10, `next_follow_up_date ≥ follow_up_date` and a positive file size are CHECK constraints. Each child table is indexed on `patient_id`, and re-evaluations and follow-ups also on `(patient_id, date)`.
+
+`migrations/007_patient_note_edits.sql` adds `updated_by` and `updated_at` to `patient_notes`, now that notes can be edited.
+
+`migrations/008_patient_documents_upgrade.sql` is for databases that already had an older `patient_documents` table (`document_name`, `document_type`, `file_url`) before `006`, which `006` left in place. It renames those columns to `name`, `content_type` and `blob_url` and adds `blob_pathname` and `size_bytes`. Nothing is dropped; where `006` created the table it does nothing.
+
+`migrations/009_nurse_role.sql` adds the `Nurse` role and creates `nurse_profiles` (`nurse_id`, `user_id`, `shift`, `joined_on`), mirroring `receptionist_profiles`. It lets vitals be recorded before a consultation exists: `patient_vitals` gets `appointment_id` and `recorded_by`, `consultation_id` becomes nullable, and `appointment_id` is indexed and backfilled from each row's consultation.
+
 Applied files are recorded in `schema_migrations`, so it is safe to run the command again.
 
 ### Create the first administrator
@@ -172,6 +185,26 @@ ADMIN_PASSWORD='Str0ng@Passw0rd' npm run create-admin -- --name "Clinic Admin" -
 ```
 
 The script refuses to run when an admin already exists. Pass `--force` to add another one.
+
+### Create a nurse from the command line
+Works like `create-admin`: you choose the password, and the nurse keeps it (no forced change at first login). Run `npm run migrate` first so the Nurse role exists.
+
+```bash
+npm run create-nurse -- --name "Nurse One" --email nurse1@clinic.com
+# non-interactive: NURSE_PASSWORD='…' npm run create-nurse -- --name "Nurse One" --email nurse1@clinic.com
+```
+
+Optional `--phone` and `--shift`. The joining date is today's clinic date. An email or phone that is already registered is refused. Admins normally use `POST /admin/nurses`, which generates a temporary password instead.
+
+### Create a receptionist from the command line
+Admins normally use `POST /receptionists`. To add one without the API:
+
+```bash
+npm run create-receptionist -- --name "Clinic Receptionist" --email reception@physioclinic.com --phone 9000000001
+# optional: --shift "Morning (8 AM – 2 PM)" --joined-on 2026-12-17 (default: today)
+```
+
+It works like the API: it prints a temporary password once (and e-mails it if SMTP is configured), and the receptionist must change it at first login. An email or phone that is already registered is refused.
 
 ### Start the server
 ```bash
@@ -196,6 +229,7 @@ Vercel runs `src/app.js` as a single function; `vercel.json` selects the Express
    | `SWAGGER_ENABLED` | `true` to publish the docs at `/api-docs`. Anyone who can open the site can then read them. |
    | `SMTP_*` | Needed for password-reset and account emails |
    | `CORS_ORIGINS` | Only if a browser app on another domain calls the API |
+   | `BLOB_READ_WRITE_TOKEN` | Set automatically when you connect a Vercel Blob store to the project (**Storage → Blob**). Needed for patient documents and profile photos; without it those routes return 503. |
 
    Don't set `NODE_ENV` (Vercel sets it to `production`). `TRUST_PROXY` defaults to `1` on Vercel.
 3. Allow connections from Vercel in the database firewall.
@@ -213,6 +247,16 @@ Troubleshooting:
 
 Base URL: `http://localhost:5000/api/v1`
 
+**Roles** (default active role in this order when a user holds several):
+
+| Role | Can |
+|---|---|
+| Admin | Everything, including staff accounts, assets and expenses |
+| Doctor | Own appointments and patients, consultations, prescriptions, patient chart |
+| Receptionist | Patients, booking, rescheduling, cancelling, check-in and other non-clinical status changes |
+| Nurse | Read appointments and basic patient profiles; record vitals after check-in (`PUT /appointments/:id/vitals`). No chart, consultations, prescriptions, booking or status changes (403) |
+| Patient | Own profile, appointments, completed consultations and prescriptions, own chart (read) |
+
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
 | POST | `/auth/register` | Public | Patient self-registration |
@@ -220,6 +264,9 @@ Base URL: `http://localhost:5000/api/v1`
 | POST | `/auth/refresh-token` | Public (refresh token) | Rotate tokens |
 | POST | `/auth/logout` | Bearer | Revoke the refresh token (or all sessions) |
 | GET | `/auth/me` | Bearer | Current user, roles, profiles and status |
+| PUT | `/auth/me` | Bearer (any role) | Partial update of own `full_name`, `phone`; with the Doctor active role also `specialization`, `qualification`, `experience_years`, `registration_number`. Returns the `GET /auth/me` payload |
+| POST | `/auth/me/photo` | Bearer (any role) | multipart/form-data `file` (JPEG, PNG or WebP, ≤ 4 MB). Sets `profile_image`; the previous photo is deleted. Returns `{ profile_image }` |
+| DELETE | `/auth/me/photo` | Bearer (any role) | Clears `profile_image` and deletes the stored photo |
 | POST | `/auth/change-password` | Bearer | Change password and revoke all sessions |
 | POST | `/auth/forgot-password` | Public | Send a 6-digit OTP (generic response) |
 | POST | `/auth/verify-otp` | Public | Exchange the OTP for a short-lived `reset_token` |
@@ -227,6 +274,12 @@ Base URL: `http://localhost:5000/api/v1`
 | POST | `/admin/doctors` | Admin | Create a doctor account and profile |
 | POST | `/admin/receptionists` | Admin | Create a receptionist account (optional `shift`, `joined_on`); also returns `receptionist_profile` |
 | POST | `/receptionists` | Admin | Same, returning the receptionist record |
+| POST | `/admin/nurses` | Admin | Create a nurse account (optional `shift`, `joined_on`). Returns `{ nurse, temporary_password, note }` |
+| POST | `/nurses` | Admin | Same as `POST /admin/nurses` |
+| GET | `/nurses` | Admin | `page`, `limit`, `search` (name, email, phone), `is_active`, `shift`, `sort=newest\|oldest\|name` |
+| GET | `/nurses/:nurseId` | Admin | Account and work details (`shift`, `joined_on`, `status`) |
+| PUT | `/nurses/:nurseId` | Admin | Partial update of `full_name`, `email`, `phone`, `profile_image`, `shift`, `joined_on`. Email/phone in use → 409 |
+| PATCH | `/nurses/:nurseId/status` | Admin | `{ "is_active": false }` deactivates and signs them out everywhere |
 | GET | `/receptionists` | Admin | `page`, `limit`, `search` (name, email, phone), `is_active`, `shift`, `sort=newest\|oldest\|name` |
 | GET | `/receptionists/:receptionistId` | Admin | Account and work details (`shift`, `joined_on`, `status`) |
 | PUT | `/receptionists/:receptionistId` | Admin | Partial update of `full_name`, `email`, `phone`, `profile_image`, `shift`, `joined_on`. Email/phone in use → 409 |
@@ -240,10 +293,10 @@ Base URL: `http://localhost:5000/api/v1`
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
 | POST | `/patients` | Admin, Receptionist | Register a patient. `password` is optional: without it a temporary password is generated, returned once and e-mailed. The patient must change it at first login. |
-| GET | `/patients` | Admin, Receptionist | `page`, `limit`, `search` (name, patient code, phone, email), `gender`, `is_active`, `sort=newest\|oldest` |
+| GET | `/patients` | Admin, Receptionist, Nurse | `page`, `limit`, `search` (name, patient code, phone, email), `gender`, `is_active`, `sort=newest\|oldest` |
 | GET | `/patients/me` | Patient | Own profile plus `assigned_doctors` |
-| GET | `/patients/:patientId` | Admin, Receptionist, Doctor\*, Patient (self) | Personal, contact and emergency details, registration date, account status |
-| PUT | `/patients/:patientId` | Admin, Receptionist, Patient (self) | Partial update of name, phone, date of birth, gender, blood group, address and emergency contact |
+| GET | `/patients/:patientId` | Admin, Receptionist, Nurse, Doctor\*, Patient (self) | Personal, contact and emergency details, `allergies`, `medical_history`, registration date, account status |
+| PUT | `/patients/:patientId` | Admin, Receptionist, Doctor\*, Patient (self) | Partial update of name, phone, date of birth, gender, blood group, address, emergency contact, `allergies` and `medical_history` |
 | GET | `/patients/:patientId/appointments` | Admin, Receptionist, Doctor\*, Patient (self) | History with `from_date`, `to_date`, `status`, pagination |
 | GET | `/doctors` | Any role | Active doctors (`search`, `specialization`) |
 | GET | `/doctors/:doctorId/availability` | Any role | Weekly schedule |
@@ -251,11 +304,12 @@ Base URL: `http://localhost:5000/api/v1`
 | GET | `/doctors/:doctorId/available-slots?date=` | Any role | Free future slots (`available_slots`), plus the full grid with an `available` flag (`slots`) |
 | GET / POST / DELETE | `/clinic-holidays`, `/clinic-holidays/:holidayId` | Read: any role. Write: Admin | Days the clinic is closed |
 | POST | `/appointments` | Patient (self), Receptionist, Admin | Book |
-| GET | `/appointments` | Admin, Receptionist | Filters: `patient_id`, `doctor_id`, `appointment_date`, `from_date`, `to_date`, `status`, `appointment_type`; pagination |
+| GET | `/appointments` | Admin, Receptionist, Nurse | Filters: `patient_id`, `doctor_id`, `appointment_date`, `from_date`, `to_date`, `status`, `appointment_type`; pagination |
 | GET | `/appointments/my-appointments` | Patient (own), Doctor (assigned) | `period=upcoming\|past\|today`, `status`, `from_date`, `to_date` |
-| GET | `/appointments/today` | Admin, Receptionist (all), Doctor (own) | Today's list by start time, with counts per status |
+| GET | `/appointments/today` | Admin, Receptionist, Nurse (all), Doctor (own) | Today's list by start time, with counts per status |
 | GET | `/appointments/calendar?from_date&to_date` | All roles (scoped) | Grouped by date, at most 62 days |
-| GET | `/appointments/:appointmentId` | Admin, Receptionist, assigned Doctor, owning Patient | Details, booking info, status and reschedule history |
+| GET | `/appointments/:appointmentId` | Admin, Receptionist, Nurse, assigned Doctor, owning Patient | Details, booking info, status and reschedule history, and `vitals` (latest recorded; a patient sees them once the consultation is completed) |
+| PUT | `/appointments/:appointmentId/vitals` | Nurse, Admin | Record vitals after check-in, before the consultation (see rules below). Returns the vitals |
 | PATCH | `/appointments/:appointmentId/reschedule` | Admin, Receptionist, Patient (own) | New date and time; same appointment ID |
 | PATCH | `/appointments/:appointmentId/cancel` | Admin, Receptionist, Patient (own) | `{ "cancellation_reason" }`; frees the slot |
 | PATCH | `/appointments/:appointmentId/status` | Admin, Receptionist, assigned Doctor | `{ "status", "remarks" }`, following the workflow below |
@@ -275,9 +329,28 @@ Base URL: `http://localhost:5000/api/v1`
 | POST / PUT | `/medicines`, `/medicines/:medicineId` | Admin | Create / partial update. Names are unique, case-insensitive (409) |
 | PATCH | `/medicines/:medicineId/status` | Admin | `{ "is_active": false }`. Medicines are never deleted; inactive ones can't be prescribed |
 
-\* A doctor can only see a patient they have a non-cancelled appointment with, and only their own appointments with that patient.
+\* A doctor can only see (and edit) a patient they have a non-cancelled appointment with, and only their own appointments with that patient.
 
-Receptionists have no access to consultations, prescriptions or the medicine catalogue (403).
+Receptionists and nurses have no access to consultations, prescriptions or the medicine catalogue (403).
+
+**Patient chart** (clinical data: Receptionists and Nurses get 403 on every route)
+
+| Method | Endpoint | Access | Description |
+|---|---|---|---|
+| GET | `/patients/:patientId/chart` | Admin, Doctor\*, Patient (self) | Everything the chart screen shows: `{ assessment, reevaluations, follow_ups, notes, documents }` |
+| PUT | `/patients/:patientId/assessment` | Admin, Doctor\* | Partial update by section (see rules below). Optional `expected_version`. Returns the full `assessment` |
+| POST | `/patients/:patientId/reevaluations` | Admin, Doctor\* | `reevaluation_date` (not in the future), `findings`, `pain_score` (0–10), `plan` |
+| PUT / DELETE | `/patients/:patientId/reevaluations/:reevaluationId` | Admin, Doctor\* | Partial update / delete |
+| POST | `/patients/:patientId/follow-ups` | Admin, Doctor\* | `follow_up_date`, `findings`, `next_follow_up_date` (≥ `follow_up_date`), `remarks` |
+| PUT / DELETE | `/patients/:patientId/follow-ups/:followUpId` | Admin, Doctor\* | Partial update (date order re-checked against stored values) / delete |
+| POST | `/patients/:patientId/notes` | Admin, Doctor\* | `text`, `note_date` (default today, not in the future) |
+| PUT | `/patients/:patientId/notes/:noteId` | Admin, or the Doctor who wrote it | Partial update of `text`, `note_date`. Other doctors get 403 |
+| DELETE | `/patients/:patientId/notes/:noteId` | Admin, or the Doctor who wrote it | Other doctors get 403 |
+| POST | `/patients/:patientId/documents` | Admin, Doctor\* | multipart/form-data `file` (JPEG, PNG, WebP or PDF, ≤ 4 MB) and optional `name` (default `Medical document`) |
+| GET | `/patients/:patientId/documents/:documentId/file` | Admin, Doctor\*, Patient (self) | Streams the file (`Content-Type`, `Content-Disposition: inline`) |
+| PATCH | `/patients/:patientId/documents/:documentId` | Admin, or the Doctor who uploaded it | `{ name }` (1–150): renames it; the file is untouched. Other doctors get 403 |
+| DELETE | `/patients/:patientId/documents/:documentId` | Admin, or the Doctor who uploaded it | Deletes the row, then the stored file |
+| PATCH | `/patients/:patientId/medical-info` | Admin, Doctor\* | `{ allergies?, medical_history? }`; each array sent replaces the stored one. Returns the patient |
 
 **Assets** (active role Admin; any other role gets 403)
 
@@ -347,6 +420,21 @@ Paginated lists return `data.<items>` and `data.pagination` (`{ page, limit, tot
 - **Revisions:** before completion, consultations and their prescriptions are edited in place. After completion, every change needs a `revision_reason`. The current content is saved to `consultation_versions` / `prescription_versions`, `version` goes up by one, and the record keeps its ID. `GET …/history` returns every version, newest first. A completed consultation can't go back to Draft or In Progress.
 - **Prescriptions:** one per consultation; the consultation must be `In Progress` or `Completed`. Each prescription has 1–30 items. An item either refers to a catalogue medicine (`medicine_id`), which must be active, or is free text (`medicine_name`). For a catalogue item, the catalogue name at the time of prescribing is stored, so renaming a medicine later doesn't change old prescriptions. `dosage`, `frequency` and `duration` are required. On PUT, `items` replaces the whole list. `prescribed_date` is the clinic's date when the prescription was created.
 - **Vitals** (`blood_pressure` like `120/80`, `pulse_rate`, `temperature` °C, `weight` kg, `height` cm, `pain_level` 0–10) are stored in `patient_vitals`, one row per consultation. An update changes only the fields that are sent.
+- **Vitals before consultation:** after the receptionist checks the patient in, the nurse records vitals with `PUT /appointments/:id/vitals` (at least one field). This is allowed only while the appointment is `Checked In` and has no consultation; otherwise **409**. An Admin may also correct them while the appointment is `In Consultation`, which updates the consultation's vitals. There is one row per appointment: sending again updates only the fields sent, and records who recorded them (`recorded_by`) and when. When the doctor creates the consultation, that row is linked to it, so the consultation's vitals are pre-filled with the nurse's values; any vitals the doctor sends update only those fields. `GET /appointments/:id` returns the latest vitals with `recorded_by_name`.
+
+### Patient chart rules
+- **Access:** Admin sees and edits any patient's chart. A Doctor sees and edits only patients they have a non-cancelled appointment with; any other patient is **404**, so IDs can't be probed. A Patient can read their own chart and download its documents (another patient is 404) but gets **403** on every write. Receptionists and Nurses get **403** on every chart route. A re-evaluation, follow-up, note or document ID that doesn't belong to `:patientId` is 404.
+- **Assessment** (`PUT …/assessment`): the body is any subset of the top-level keys of the assessment (`mobile_2`, `occupation`, `height_cm`, `weight_kg`, `complaints`, `pain`, `history`, `observation`, `palpation`, `testing`, `diagnosis`, `problem_list`, `treatment`).
+  - A scalar that is sent replaces the stored value; `null` or `''` clears it.
+  - A section object that is sent replaces **that whole section**: its missing keys are reset to empty. Keys that aren't sent are left untouched.
+  - Unknown keys at any level are a **422** (this is the one place where they are not silently dropped).
+  - Every save adds 1 to `version` and records `updated_by`. Send `expected_version` to get a **409** instead of overwriting someone else's change; without it the last write wins.
+  - On read, every key is present: text as `""`, numbers as `null`. Before the first save, `assessment.version` is `0`.
+- **Field rules:** text up to 2000 characters; `height_cm` 30–250 and `weight_kg` 1–400 with at most 1 decimal; `pain.vas` an integer 0–10; `treatment.goal_type` `short` or `long`. `treatment.days` is `[{ day, treatment }]`, unique by `day` and returned sorted. `day` is at most **10** for a short goal and **30** for a long one (422 on `treatment.days.<i>.day`), and `goal_type` is required once there are days.
+- **Ordering in `GET …/chart`:** re-evaluations and follow-ups oldest first (by date, then ID); notes and documents newest first.
+- **Documents:** the file type is checked from the file's first bytes, not its name or the client's MIME type. Anything other than JPEG, PNG, WebP or PDF is a 422; over 4 MB is a 413. `file_url` is an API path to download with the bearer token; the storage URL is never returned.
+- **Notes and documents:** only an Admin or the Doctor who wrote the note / uploaded the document may edit, rename or delete it (403 for other doctors).
+- **Allergies and medical history:** up to 50 items of 1–150 characters. Duplicates are removed case-insensitively, keeping the first spelling (`["Latex", "latex"]` → `["Latex"]`).
 
 ### Asset and expense rules
 - **Allowed values** (case-sensitive):
@@ -369,9 +457,9 @@ To call protected endpoints from the UI:
 2. Copy `data.access_token` from the response.
 3. Click **Authorize** and paste the token without the `Bearer ` prefix. The token is kept across page reloads.
 
-The docs are on by default outside production. In production, including on Vercel, they are off unless you set `SWAGGER_ENABLED=true`. The spec lives in `src/docs/openapi.js` (auth and admin) and `src/docs/paths/*.js` (patients, doctors, appointments, consultations, prescriptions, medicines, receptionists, assets, expenses). Update it when you add or change a route or validator.
+The docs are on by default outside production. In production, including on Vercel, they are off unless you set `SWAGGER_ENABLED=true`. The spec lives in `src/docs/openapi.js` (auth and admin) and `src/docs/paths/*.js` (patients, doctors, appointments, consultations, prescriptions, medicines, receptionists, nurses, assets, expenses). Update it when you add or change a route or validator.
 
-A ready-made Postman collection ("PhysioClinic API") is in `postman/PhysioClinic-Auth.postman_collection.json`, with folders Auth, Admin, Receptionists, Doctors & Schedules, Patients, Appointments, Medicines, Consultations & Prescriptions and Assets & Expenses. Logins save tokens, and create requests save IDs (`doctor_id`, `patient_id`, `appointment_id`, …), into collection variables automatically. Suggested order:
+A ready-made Postman collection ("PhysioClinic API") is in `postman/PhysioClinic-Auth.postman_collection.json`, with folders Auth, Admin, Receptionists, Nurses & vitals, Doctors & Schedules, Patients, Appointments, Medicines, Consultations & Prescriptions and Assets & Expenses. Logins save tokens, and create requests save IDs (`doctor_id`, `patient_id`, `appointment_id`, …), into collection variables automatically. Suggested order:
 1. Admin > Admin Login, Create Doctor, Create Receptionist. These save the staff temporary passwords.
 2. Auth > Register Patient, then Login.
 3. Doctors & Schedules > Receptionist Login, Doctor Login, Set Doctor Availability.
@@ -421,7 +509,7 @@ Sending `role`, `role_id`, `roles` or `is_active` is rejected with 422. Every se
 ```json
 { "email": "jane.doe@example.com", "password": "Password@123", "active_role": "Patient" }
 ```
-`active_role` is optional and must be one of the user's assigned roles, otherwise the response is 403. When it is omitted, the highest role is used, in the order Admin > Doctor > Receptionist > Patient.
+`active_role` is optional and must be one of the user's assigned roles, otherwise the response is 403. When it is omitted, the highest role is used, in the order Admin > Doctor > Receptionist > Nurse > Patient.
 
 ```json
 {
@@ -500,6 +588,13 @@ The response includes `temporary_password`, which is shown once. If SMTP is conf
   - JSON body limit of 100 kB.
   - Optional `FORCE_HTTPS`.
 - **HTTPS**: in production, terminate TLS at a reverse proxy or load balancer, then set `TRUST_PROXY=1` and `FORCE_HTTPS=true`.
+- **File uploads** (Vercel Blob)
+  - multer runs only on the upload routes, after authentication and the role check, so anonymous callers never get a file buffered. Files are held in memory, at most 4 MB (a Vercel function's request body is limited to 4.5 MB).
+  - The type is detected from the file's first bytes; the client's MIME type and file extension are ignored.
+  - **Medical documents are private blobs.** Their storage URL only works with the server's token and is never sent to clients: `GET …/documents/:documentId/file` runs the chart access check and then streams the bytes from the server. Responses carry `Cache-Control: private, no-store`.
+  - **Profile photos are public blobs** (random URL suffix), so the app can load `profile_image` directly. Don't upload anything sensitive as a profile photo.
+  - Old photos are deleted only when their URL is on this deployment's own Blob store; an external `profile_image` is never touched.
+  - Known limitation: the Blob store must allow both private and public blobs. If uploads of one kind fail with an access error, check the store's access setting in Vercel.
 
 > Rate-limit counters are kept in memory. If you run several instances, configure a shared store (e.g. `rate-limit-redis`).
 
@@ -509,27 +604,29 @@ The response includes `temporary_password`, which is shown once. If SMTP is conf
 
 ```
 migrations/001_auth_tables.sql, 002_appointments.sql, 003_consultations_prescriptions.sql,
-                  004_receptionist_profiles.sql, 005_assets_expenses.sql
+                  004_receptionist_profiles.sql, 005_assets_expenses.sql, 006_patient_chart.sql,
+                  007_patient_note_edits.sql, 008_patient_documents_upgrade.sql, 009_nurse_role.sql
 postman/PhysioClinic-Auth.postman_collection.json   (all endpoints: "PhysioClinic API")
 src/
   config/       env.js (validated env), db.js (pool + withTransaction), roles.js,
                 appointment-status.js (statuses + transition rules), consultation-status.js,
                 asset-expense.js (allowed categories, statuses, payment modes)
-  controllers/  auth, admin, receptionist, patient, doctor, appointment, consultation, prescription, medicine,
-                asset, expense
+  controllers/  auth, admin, receptionist, nurse, patient, patient-chart, doctor, appointment, consultation, prescription,
+                medicine, asset, expense
   services/     auth, user, token, mail, patient, doctor (schedules, holidays),
-                appointment (slots, booking, workflow), actor (who is calling: patient_id / doctor_id),
+                appointment (slots, booking, workflow), actor (who is calling: patient_id / doctor_id / nurse_id),
                 consultation (records, vitals, revisions), prescription (items, revisions), medicine (catalogue),
-                receptionist (staff management), asset (inventory, maintenance, repairs), expense
-  routes/       index.js, auth, admin, receptionist, patient, doctor, holiday, appointment, consultation,
+                receptionist, nurse (staff management), vitals (nurse + consultation vitals), asset (inventory, maintenance, repairs), expense,
+                patient-chart (assessment, re-evaluations, follow-ups, notes, documents), blob (Vercel Blob)
+  routes/       index.js, auth, admin, receptionist, nurse, patient (+ patient-chart under /patients/:patientId), doctor,
+                holiday, appointment, consultation, prescription, medicine, asset, expense
+  middlewares/  auth, role (authorizeRoles, authorizeActiveRole), validation, error, rate-limit, upload (multer)
+  validators/   common, auth, admin, receptionist, nurse, patient, patient-chart, doctor, appointment, consultation,
                 prescription, medicine, asset, expense
-  middlewares/  auth, role (authorizeRoles, authorizeActiveRole), validation, error, rate-limit
-  validators/   common, auth, admin, receptionist, patient, doctor, appointment, consultation, prescription, medicine,
-                asset, expense
   docs/         openapi.js + helpers.js + paths/*.js (OpenAPI 3 spec), swagger.js (Swagger UI at /api-docs)
   utils/        password, jwt, response, pagination, date-time, patient-code, crypto, app-error, db-connection,
-                query-builder (parameterized WHERE clauses), version-history
-  scripts/      migrate.js, create-admin.js, db-check.js
+                query-builder (parameterized WHERE clauses), version-history, file-type (magic-byte detection)
+  scripts/      migrate.js, create-admin.js, create-receptionist.js, create-nurse.js, db-check.js
   app.js        Express app
   server.js     HTTP server + graceful shutdown
 ```
