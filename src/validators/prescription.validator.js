@@ -56,6 +56,7 @@ const listPrescriptionsQuery = dateRange(
     patient_id: id,
     doctor_id: id,
     consultation_id: id,
+    appointment_id: id,
     from_date: isoDate.description('Prescribed on or after'),
     to_date: isoDate.description('Prescribed on or before'),
     sort: Joi.string().valid('asc', 'desc').default('desc'),

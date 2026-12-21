@@ -8,21 +8,22 @@ const { authenticateToken } = require('../middlewares/auth.middleware');
 const { authorizeActiveRole } = require('../middlewares/role.middleware');
 const { ROLES } = require('../config/roles');
 
-const { ADMIN, DOCTOR } = ROLES;
+const { ADMIN, DOCTOR, RECEPTIONIST } = ROLES;
 const params = { params: schemas.medicineIdParams };
 const router = Router();
 
-// The catalogue is used for prescribing: Admin and Doctor read it, only Admin changes it.
+// The catalogue is used for prescribing and billing: Admin, Doctor and Receptionist read it,
+// only Admin changes it (names and prices).
 router.use(authenticateToken);
 
 router.get(
   '/',
-  authorizeActiveRole(ADMIN, DOCTOR),
+  authorizeActiveRole(ADMIN, DOCTOR, RECEPTIONIST),
   validateRequest({ query: schemas.listMedicinesQuery }),
   controller.listMedicines
 );
 router.post('/', authorizeActiveRole(ADMIN), validateRequest({ body: schemas.createMedicine }), controller.createMedicine);
-router.get('/:medicineId', authorizeActiveRole(ADMIN, DOCTOR), validateRequest(params), controller.getMedicine);
+router.get('/:medicineId', authorizeActiveRole(ADMIN, DOCTOR, RECEPTIONIST), validateRequest(params), controller.getMedicine);
 router.put(
   '/:medicineId',
   authorizeActiveRole(ADMIN),

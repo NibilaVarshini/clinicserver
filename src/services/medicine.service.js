@@ -7,7 +7,7 @@ const { toOffset, buildPagination } = require('../utils/pagination.util');
 const { conditionBuilder } = require('../utils/query-builder.util');
 
 const MEDICINE_COLUMNS = `
-  m.medicine_id, m.medicine_name, m.medicine_type, m.category, m.description,
+  m.medicine_id, m.medicine_name, m.medicine_type, m.category, m.description, m.price,
   COALESCE(m.is_active, TRUE) AS is_active, m.created_at, m.updated_at`;
 
 /** '' -> null, so optional text fields are stored as NULL rather than empty strings. */
@@ -68,17 +68,23 @@ async function createMedicine(actor, body) {
     await lockCatalogue(client);
     await assertUniqueName(client, body.medicine_name);
     const { rows } = await client.query(
-      `INSERT INTO medicines (medicine_name, medicine_type, category, description, is_active)
-       VALUES ($1, $2, $3, $4, TRUE)
+      `INSERT INTO medicines (medicine_name, medicine_type, category, description, price, is_active)
+       VALUES ($1, $2, $3, $4, $5, TRUE)
        RETURNING medicine_id`,
-      [body.medicine_name, blankToNull(body.medicine_type), blankToNull(body.category), blankToNull(body.description)]
+      [
+        body.medicine_name,
+        blankToNull(body.medicine_type),
+        blankToNull(body.category),
+        blankToNull(body.description),
+        body.price ?? null,
+      ]
     );
     return rows[0].medicine_id;
   });
   return getMedicine(actor, id);
 }
 
-const UPDATABLE = ['medicine_name', 'medicine_type', 'category', 'description'];
+const UPDATABLE = ['medicine_name', 'medicine_type', 'category', 'description', 'price'];
 
 async function updateMedicine(actor, medicineId, body) {
   await db.withTransaction(async (client) => {

@@ -22,6 +22,7 @@ const schemas = {
       medicine_type: { type: 'string', nullable: true, example: 'Tablet' },
       category: { type: 'string', nullable: true, example: 'NSAID' },
       description: { type: 'string', nullable: true },
+      price: { type: 'number', nullable: true, example: 45, description: 'Catalogue price per unit; null when not set' },
       is_active: { type: 'boolean' },
       created_at: { type: 'string', format: 'date-time' },
       updated_at: { type: 'string', format: 'date-time', nullable: true },
@@ -40,6 +41,7 @@ const schemas = {
       medicine_type: { type: 'string', maxLength: 50, example: 'Tablet' },
       category: { type: 'string', maxLength: 100, example: 'NSAID' },
       description: { type: 'string', maxLength: 1000 },
+      price: { type: 'number', minimum: 0, nullable: true },
     },
   },
   UpdateMedicineRequest: {
@@ -50,6 +52,7 @@ const schemas = {
       medicine_type: { type: 'string', maxLength: 50, nullable: true },
       category: { type: 'string', maxLength: 100, nullable: true },
       description: { type: 'string', maxLength: 1000, nullable: true },
+      price: { type: 'number', minimum: 0, nullable: true },
     },
   },
   MedicineStatusRequest: {

@@ -36,7 +36,7 @@ const PRESCRIPTION_COLUMNS = `
 
 const ITEM_COLUMNS = `
   i.prescription_item_id, i.prescription_id, i.medicine_id, i.medicine_name,
-  m.medicine_type, i.dosage, i.frequency, i.duration, i.instructions`;
+  m.medicine_type, m.price AS unit_price, i.dosage, i.frequency, i.duration, i.instructions`;
 
 const blankToNull = (v) => (v === '' ? null : v);
 
@@ -93,9 +93,12 @@ async function loadItems(client, prescriptionIds) {
   return grouped;
 }
 
-/** Same read scope as consultations: patients only see prescriptions of completed consultations. */
+/**
+ * Same read scope as consultations: patients only see prescriptions of completed consultations.
+ * Receptionists read every prescription (read-only routes) to bill the medicines.
+ */
 function applyScope(q, actor) {
-  if (actor.role === ROLES.ADMIN) return;
+  if (actor.role === ROLES.ADMIN || actor.role === ROLES.RECEPTIONIST) return;
   if (actor.role === ROLES.DOCTOR) q.add('p.doctor_id = ?', actor.doctorId);
   else if (actor.role === ROLES.PATIENT) q.add('p.patient_id = ? AND c.status = ?', actor.patientId, COMPLETED);
   else q.add('FALSE');
@@ -105,6 +108,7 @@ function applyFilters(q, f) {
   if (f.patient_id) q.add('p.patient_id = ?', f.patient_id);
   if (f.doctor_id) q.add('p.doctor_id = ?', f.doctor_id);
   if (f.consultation_id) q.add('p.consultation_id = ?', f.consultation_id);
+  if (f.appointment_id) q.add('c.appointment_id = ?', f.appointment_id);
   if (f.from_date) q.add('p.prescribed_date >= ?', f.from_date);
   if (f.to_date) q.add('p.prescribed_date <= ?', f.to_date);
 }

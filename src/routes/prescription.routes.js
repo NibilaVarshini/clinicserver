@@ -8,12 +8,13 @@ const { authenticateToken } = require('../middlewares/auth.middleware');
 const { authorizeActiveRole } = require('../middlewares/role.middleware');
 const { ROLES } = require('../config/roles');
 
-const { ADMIN, DOCTOR, PATIENT } = ROLES;
+const { ADMIN, DOCTOR, PATIENT, RECEPTIONIST } = ROLES;
 const params = { params: schemas.prescriptionIdParams };
 const router = Router();
 
-// Clinical records: receptionists have no access. Record-level scope
-// (doctor: own; patient: own, completed consultations only) is enforced in the service.
+// Clinical records. Receptionists may only read prescriptions (to bill the
+// medicines). Record-level scope (doctor: own; patient: own, completed
+// consultations only) is enforced in the service.
 router.use(authenticateToken);
 
 router.post(
@@ -24,13 +25,13 @@ router.post(
 );
 router.get(
   '/',
-  authorizeActiveRole(ADMIN, DOCTOR, PATIENT),
+  authorizeActiveRole(ADMIN, DOCTOR, PATIENT, RECEPTIONIST),
   validateRequest({ query: schemas.listPrescriptionsQuery }),
   controller.listPrescriptions
 );
 router.get(
   '/:prescriptionId',
-  authorizeActiveRole(ADMIN, DOCTOR, PATIENT),
+  authorizeActiveRole(ADMIN, DOCTOR, PATIENT, RECEPTIONIST),
   validateRequest(params),
   controller.getPrescription
 );

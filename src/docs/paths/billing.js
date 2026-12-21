@@ -92,6 +92,20 @@ const schemas = {
       printed_by_name: { type: 'string', nullable: true },
     },
   },
+  PaymentItem: {
+    type: 'object',
+    properties: {
+      item_id: { type: 'integer' },
+      line_no: { type: 'integer' },
+      item_type: { type: 'string', enum: ['consultation', 'registration', 'treatment', 'medicine', 'other'] },
+      description: { type: 'string', example: 'Consultation fee' },
+      medicine_id: { type: 'integer', nullable: true },
+      quantity: { type: 'number', example: 1 },
+      unit_price: money,
+      amount: { ...money, description: 'quantity × unit_price' },
+      gst_applicable: { type: 'boolean', description: 'False for medicines' },
+    },
+  },
   Payment: {
     type: 'object',
     properties: {
@@ -117,6 +131,7 @@ const schemas = {
       upi_mobile: { type: 'string', nullable: true },
       note: { type: 'string', nullable: true },
       charge_id: { type: 'integer', nullable: true },
+      appointment_id: { type: 'integer', nullable: true },
       source: { type: 'string', enum: [...PAYMENT_SOURCES] },
       clinic_snapshot: { ...ref('PrintTemplate'), description: 'Print header when the bill was made' },
       collected_on: date,
@@ -126,7 +141,16 @@ const schemas = {
     },
   },
   PaymentDetails: {
-    allOf: [ref('Payment'), { type: 'object', properties: { prints: { type: 'array', items: ref('BillPrint') } } }],
+    allOf: [
+      ref('Payment'),
+      {
+        type: 'object',
+        properties: {
+          items: { type: 'array', items: ref('PaymentItem'), description: 'Bill lines; empty for single-fee bills' },
+          prints: { type: 'array', items: ref('BillPrint') },
+        },
+      },
+    ],
   },
   PaymentList: {
     type: 'object',
@@ -148,20 +172,38 @@ const schemas = {
     required: ['mode'],
     description:
       'Send patient_id (name, code and phone come from the profile) or patient_name. With charge_id the pending ' +
-      'request is marked Paid in the same transaction and fee defaults to its amount. GST uses the clinic gst_rate.',
+      'request is marked Paid in the same transaction and fee defaults to its amount. GST uses the clinic gst_rate. ' +
+      'With items the bill is itemised: fee is the sum of the lines and GST is charged on every line except medicines.',
     properties: {
       patient_id: { type: 'integer', minimum: 1 },
       patient_name: { type: 'string', maxLength: 150, description: 'Required without patient_id / charge_id' },
       doctor_id: { type: 'integer', minimum: 1, nullable: true },
       visit_type: { type: 'string', enum: [...VISIT_TYPES], description: "Default 'treatment' with a charge, else 'other'" },
       charge_type: text(100, 'Registration fee'),
-      fee: { ...money, description: 'Before GST. Required without charge_id.' },
+      fee: { ...money, description: 'Before GST. Required without charge_id or items.' },
       apply_gst: { type: 'boolean', description: 'Default true for the front desk, false for an admin entry' },
       mode,
       reference: text(100),
       upi_mobile: text(20, '9876501001'),
       note: text(1000),
-      charge_id: { type: 'integer', minimum: 1 },
+      charge_id: { type: 'integer', minimum: 1, description: 'Not with items' },
+      appointment_id: { type: 'integer', minimum: 1, description: "The visit being billed; must be the patient's" },
+      items: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 50,
+        items: {
+          type: 'object',
+          required: ['item_type', 'unit_price'],
+          properties: {
+            item_type: { type: 'string', enum: ['consultation', 'registration', 'treatment', 'medicine', 'other'] },
+            description: { type: 'string', maxLength: 200, description: 'Required without medicine_id' },
+            medicine_id: { type: 'integer', minimum: 1, description: 'Name is taken from the catalogue' },
+            quantity: { type: 'number', exclusiveMinimum: 0, default: 1 },
+            unit_price: money,
+          },
+        },
+      },
       patient_details: {
         type: 'object',
         properties: { gender: { type: 'string' }, age: { type: 'string' }, address: { type: 'string' } },

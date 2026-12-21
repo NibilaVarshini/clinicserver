@@ -2,7 +2,14 @@
 
 const { Joi, id, isoDate, pastOrToday, money } = require('./common.validator');
 const { paginationQuery } = require('../utils/pagination.util');
-const { PAYMENT_MODES, VISIT_TYPES, PAYMENT_SOURCES, CHARGE_STATUSES } = require('../config/billing');
+const {
+  PAYMENT_MODES,
+  VISIT_TYPES,
+  PAYMENT_SOURCES,
+  CHARGE_STATUSES,
+  PAYMENT_ITEM_TYPES,
+  MAX_PAYMENT_ITEMS,
+} = require('../config/billing');
 
 /** from_date / to_date query pair: from <= to. */
 const dateRange = (schema) =>
@@ -75,8 +82,24 @@ const listPaymentsQuery = dateRange(
   })
 );
 
+/**
+ * One bill line. With medicine_id the description is taken from the
+ * catalogue; otherwise description is required. The server works out
+ * amount = quantity x unit_price.
+ */
+const paymentItem = Joi.object({
+  item_type: Joi.string().valid(...PAYMENT_ITEM_TYPES).required(),
+  description: Joi.string().trim().min(1).max(200),
+  medicine_id: id,
+  quantity: Joi.number().greater(0).max(99999999.99).precision(2).default(1),
+  unit_price: money.min(0).required(),
+})
+  .or('description', 'medicine_id')
+  .messages({ 'object.missing': 'Each item needs a description or a medicine_id' });
+
 const createPayment = Joi.object({
   patient_id: id,
+  appointment_id: id,
   patient_name: Joi.string().trim().min(1).max(150),
   doctor_id: id.allow(null),
   visit_type: Joi.string().valid(...VISIT_TYPES),
@@ -88,6 +111,7 @@ const createPayment = Joi.object({
   upi_mobile: optionalText(20),
   note: optionalText(1000),
   charge_id: id,
+  items: Joi.array().items(paymentItem).min(1).max(MAX_PAYMENT_ITEMS),
   patient_details: Joi.object({
     gender: optionalText(20),
     age: Joi.alternatives(Joi.number().integer().min(0).max(150), optionalText(10)),
@@ -97,7 +121,8 @@ const createPayment = Joi.object({
   if (!value.patient_id && !value.charge_id && !value.patient_name) {
     return helpers.message('patient_name is required when patient_id is not given');
   }
-  if (value.fee === undefined && !value.charge_id) return helpers.message('fee is required');
+  if (value.items && value.charge_id) return helpers.message('Send either items or charge_id, not both');
+  if (value.fee === undefined && !value.charge_id && !value.items) return helpers.message('fee or items is required');
   return value;
 });
 

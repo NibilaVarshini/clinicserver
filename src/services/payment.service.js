@@ -9,11 +9,13 @@ const { ROLES } = require('../config/roles');
 const { toOffset, buildPagination } = require('../utils/pagination.util');
 const { conditionBuilder } = require('../utils/query-builder.util');
 const { clinicNow } = require('../utils/date-time.util');
+const { NO_GST_ITEM_TYPES } = require('../config/billing');
+const { getActiveMedicines } = require('./medicine.service');
 
 const PAYMENT_COLUMNS = `
   p.payment_id, p.bill_no, p.patient_id, p.patient_name, p.patient_code, p.patient_phone, p.patient_details,
   p.doctor_id, p.doctor_name, p.visit_type, p.charge_type, p.fee, p.gst_rate, p.cgst, p.sgst, p.gst, p.total,
-  p.mode, p.reference, p.upi_mobile, p.note, p.charge_id, p.source, p.clinic_snapshot, p.collected_on,
+  p.mode, p.reference, p.upi_mobile, p.note, p.charge_id, p.appointment_id, p.source, p.clinic_snapshot, p.collected_on,
   p.collected_by, cu.full_name AS collected_by_name, p.collected_at`;
 
 const PAYMENT_FROM = 'FROM payments p LEFT JOIN users cu ON cu.user_id = p.collected_by';
@@ -89,7 +91,23 @@ async function listPrints(client, paymentId) {
   return rows;
 }
 
-/** One payment with its bill copies and how much of it was refunded. */
+/** Bill lines in entry order; empty for bills made before itemised billing. */
+async function listItems(client, paymentId) {
+  const { rows } = await client.query(
+    `SELECT item_id, line_no, item_type, description, medicine_id, quantity, unit_price, amount, gst_applicable
+       FROM payment_items WHERE payment_id = $1
+      ORDER BY line_no`,
+    [paymentId]
+  );
+  return rows.map((r) => ({
+    ...r,
+    quantity: Number(r.quantity),
+    unit_price: Number(r.unit_price),
+    amount: Number(r.amount),
+  }));
+}
+
+/** One payment with its bill lines, bill copies and how much of it was refunded. */
 async function getPayment(paymentId, client = db) {
   const { rows } = await client.query(`SELECT ${PAYMENT_COLUMNS} ${PAYMENT_FROM} WHERE p.payment_id = $1`, [paymentId]);
   if (!rows[0]) throw AppError.notFound('Payment not found');
@@ -99,6 +117,7 @@ async function getPayment(paymentId, client = db) {
   return {
     ...toPayment(rows[0]),
     refunded_total: Number(refunded.rows[0].total),
+    items: await listItems(client, paymentId),
     prints: await listPrints(client, paymentId),
   };
 }
@@ -119,9 +138,45 @@ async function nextBillNo(client, date) {
 const invalid = (field, message) => AppError.validation([{ field, message, location: 'body' }]);
 
 /**
+ * Bill lines with server-computed amounts. A catalogue medicine takes its
+ * name from the catalogue; the price is whatever the desk entered.
+ */
+async function buildItems(client, items) {
+  const medicines = await getActiveMedicines(client, items);
+  return items.map((item, i) => {
+    const quantity = round2(item.quantity ?? 1);
+    const unitPrice = round2(item.unit_price);
+    return {
+      line_no: i + 1,
+      item_type: item.item_type,
+      description: item.medicine_id ? medicines.get(item.medicine_id).medicine_name : item.description,
+      medicine_id: item.medicine_id || null,
+      quantity,
+      unit_price: unitPrice,
+      amount: round2(quantity * unitPrice),
+      gst_applicable: !NO_GST_ITEM_TYPES.includes(item.item_type),
+    };
+  });
+}
+
+/** One description for the payments list: the first line, plus how many more. */
+function chargeTypeOf(items) {
+  const [first, ...rest] = items;
+  const label = first.item_type === 'medicine' ? 'Medicines' : first.description;
+  const medicineCount = items.filter((it) => it.item_type === 'medicine').length;
+  if (!rest.length) return label;
+  if (first.item_type !== 'medicine' && medicineCount === rest.length) {
+    return `${label} + ${medicineCount} medicine${medicineCount === 1 ? '' : 's'}`.slice(0, 100);
+  }
+  return `${label} + ${rest.length} more`.slice(0, 100);
+}
+
+/**
  * Records a payment. With a patient_id the patient's name, code and phone
  * are copied from their profile; with a charge_id the pending request is
  * marked Paid in the same transaction. GST comes from the clinic settings.
+ * With `items` the bill is itemised: fee is the sum of the lines and GST is
+ * charged only on lines other than medicines.
  * @param {{ user_id: number, active_role: string }} user
  */
 async function createPayment(user, body) {
@@ -168,14 +223,29 @@ async function createPayment(user, body) {
       doctorName = rows[0].full_name;
     }
 
-    const fee = round2(body.fee ?? Number(charge.amount));
+    if (body.appointment_id) {
+      const { rows } = await client.query('SELECT patient_id FROM appointments WHERE appointment_id = $1', [
+        body.appointment_id,
+      ]);
+      if (!rows[0]) throw invalid('appointment_id', 'Appointment not found');
+      if (patientId && String(rows[0].patient_id) !== String(patientId)) {
+        throw invalid('appointment_id', 'This appointment belongs to another patient');
+      }
+    }
+
+    // Itemised bill: GST only on the lines that carry it (not medicines).
+    const items = body.items ? await buildItems(client, body.items) : null;
+    const fee = items ? round2(items.reduce((sum, it) => sum + it.amount, 0)) : round2(body.fee ?? Number(charge.amount));
+    const taxable = items
+      ? round2(items.filter((it) => it.gst_applicable).reduce((sum, it) => sum + it.amount, 0))
+      : fee;
     const applyGst = body.apply_gst ?? source === 'reception';
     const gstRate = applyGst ? template.gst_rate : 0;
-    const gst = round2(fee * gstRate);
+    const gst = round2(taxable * gstRate);
     const cgst = round2(gst / 2);
     const sgst = round2(gst - cgst);
     const total = round2(fee + gst);
-    if (!(total > 0)) throw invalid('fee', 'The amount to collect must be greater than 0');
+    if (!(total > 0)) throw invalid(items ? 'items' : 'fee', 'The amount to collect must be greater than 0');
 
     const billNo = await nextBillNo(client, today);
     const { updated_at: _updatedAt, ...snapshot } = template;
@@ -184,9 +254,9 @@ async function createPayment(user, body) {
       `INSERT INTO payments
          (bill_no, patient_id, patient_name, patient_code, patient_phone, patient_details, doctor_id, doctor_name,
           visit_type, charge_type, fee, gst_rate, cgst, sgst, gst, total, mode, reference, upi_mobile, note,
-          charge_id, source, clinic_snapshot, collected_on, collected_by)
+          charge_id, source, clinic_snapshot, collected_on, collected_by, appointment_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-               $21, $22, $23, $24, $25)
+               $21, $22, $23, $24, $25, $26)
        RETURNING payment_id`,
       [
         billNo,
@@ -198,7 +268,7 @@ async function createPayment(user, body) {
         doctorId,
         doctorName,
         body.visit_type || (charge ? 'treatment' : 'other'),
-        blankToNull(body.charge_type ?? null) || (charge ? charge.treatment : null),
+        blankToNull(body.charge_type ?? null) || (charge ? charge.treatment : null) || (items ? chargeTypeOf(items) : null),
         fee,
         gstRate,
         cgst,
@@ -214,9 +284,31 @@ async function createPayment(user, body) {
         JSON.stringify(snapshot),
         today,
         user.user_id,
+        body.appointment_id || null,
       ]
     );
     const paymentId = rows[0].payment_id;
+
+    if (items) {
+      for (const it of items) {
+        await client.query(
+          `INSERT INTO payment_items
+             (payment_id, line_no, item_type, description, medicine_id, quantity, unit_price, amount, gst_applicable)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [
+            paymentId,
+            it.line_no,
+            it.item_type,
+            it.description,
+            it.medicine_id,
+            it.quantity,
+            it.unit_price,
+            it.amount,
+            it.gst_applicable,
+          ]
+        );
+      }
+    }
 
     if (charge) {
       await client.query(
