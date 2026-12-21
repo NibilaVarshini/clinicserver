@@ -72,6 +72,9 @@ function errorHandler(err, req, res, next) {
           : AppError.badRequest(
               err.code === 'LIMIT_UNEXPECTED_FILE' ? 'Send exactly one file, in the "file" field' : err.message
             );
+    } else if (err.code === 'EMAXCONNSESSION' || /max clients reached/i.test(err.message || '')) {
+      // Supabase pooler connection limit (session mode). Retryable, not a server bug.
+      error = new AppError('Database is busy, please retry in a moment', 503);
     } else if (typeof err.code === 'string' && /^[0-9A-Z]{5}$/.test(err.code)) {
       error = translatePgError(err);
     } else {

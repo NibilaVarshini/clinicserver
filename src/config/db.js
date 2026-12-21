@@ -40,21 +40,21 @@ pool.on('error', (err) => {
 });
 
 // Supabase's pooler on port 5432 runs in session mode: each client holds one
-// database connection for its whole life, so a few serverless instances use up
-// the limit (EMAXCONNSESSION). Port 6543 (transaction mode) shares connections.
-if (process.env.VERCEL) {
-  try {
-    const url = new URL(env.db.url);
-    if (url.hostname.endsWith('.pooler.supabase.com') && (url.port || '5432') === '5432') {
-      // eslint-disable-next-line no-console
-      console.warn(
-        'DATABASE_URL uses the Supabase pooler in session mode (port 5432). ' +
-          'Use port 6543 (transaction mode) on Vercel to avoid EMAXCONNSESSION errors.'
-      );
-    }
-  } catch {
-    // Invalid URLs are already rejected by env validation.
+// database connection for its whole life, and every process using the project
+// (local dev server, Vercel instances, pgAdmin...) shares a small limit, so
+// requests soon fail with EMAXCONNSESSION. Port 6543 (transaction mode) shares
+// connections.
+try {
+  const url = new URL(env.db.url);
+  if (url.hostname.endsWith('.pooler.supabase.com') && (url.port || '5432') === '5432') {
+    // eslint-disable-next-line no-console
+    console.warn(
+      'DATABASE_URL uses the Supabase pooler in session mode (port 5432). ' +
+        'Use port 6543 (transaction mode) to avoid EMAXCONNSESSION errors.'
+    );
   }
+} catch {
+  // Invalid URLs are already rejected by env validation.
 }
 
 /**
