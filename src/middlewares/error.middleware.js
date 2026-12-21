@@ -14,6 +14,9 @@ const UNIQUE_CONSTRAINT_FIELDS = {
   patient_profiles_user_id_key: 'user_id',
   user_roles_user_id_role_id_key: 'role',
   consultations_appointment_id_key: 'appointment_id',
+  payments_bill_no_key: 'bill_no',
+  payments_charge_id_key: 'charge_id',
+  payment_items_payment_line_key: 'line_no',
 };
 
 function notFound(req, res, next) {
