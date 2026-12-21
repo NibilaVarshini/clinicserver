@@ -127,12 +127,23 @@ async function nextBillNo(client, date) {
   const prefix = `BILL-${date.replace(/-/g, '')}-`;
   // Serializes bill numbering per day, so two desks never get the same number.
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [prefix]);
+  // $2 must be an integer. An untyped bound value makes PostgreSQL treat
+  // SUBSTRING(... FROM $2) as a regex, which returns NULL, so the next bill
+  // falls back to 001 and collides with the bill that already exists.
   const { rows } = await client.query(
-    `SELECT COALESCE(MAX(SUBSTRING(bill_no FROM $2)::int), 0) AS last
-       FROM payments WHERE bill_no LIKE $1`,
+    `SELECT COALESCE(MAX(SUBSTRING(bill_no FROM $2::int)::int), 0) AS last
+       FROM payments
+      WHERE bill_no LIKE $1
+        AND SUBSTRING(bill_no FROM $2::int) ~ '^[0-9]+$'`,
     [`${prefix}%`, prefix.length + 1]
   );
-  return `${prefix}${String(rows[0].last + 1).padStart(3, '0')}`;
+  let next = Number(rows[0].last) + 1;
+  for (;;) {
+    const billNo = `${prefix}${String(next).padStart(3, '0')}`;
+    const taken = await client.query('SELECT 1 FROM payments WHERE bill_no = $1', [billNo]);
+    if (!taken.rows[0]) return billNo;
+    next += 1;
+  }
 }
 
 const invalid = (field, message) => AppError.validation([{ field, message, location: 'body' }]);
