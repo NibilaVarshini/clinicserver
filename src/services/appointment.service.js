@@ -29,7 +29,7 @@ const {
   overlaps,
 } = require('../utils/date-time.util');
 
-/** Statuses that do not occupy a slot (mirrors the appointments_no_overlap WHERE clause). */
+/** Statuses that no longer count as a visit (a patient's own overlap check ignores them). */
 const NON_BLOCKING_SQL = `('${STATUS.CANCELLED}', 'Rescheduled')`;
 const MAX_DURATION_MINUTES = 240;
 const MAX_CALENDAR_DAYS = 62;
@@ -48,7 +48,7 @@ const APPOINTMENT_FROM = `
 
 const APPOINTMENT_COLUMNS = `
   a.appointment_id, a.appointment_date, a.start_time, a.end_time,
-  a.appointment_reason, a.appointment_type, a.status,
+  a.appointment_reason, a.appointment_type, a.status, a.queue_number,
   a.patient_id, pp.patient_code, pu.full_name AS patient_name, pu.phone AS patient_phone,
   a.doctor_id, du.full_name AS doctor_name, dp.specialization AS doctor_specialization,
   a.booked_by, a.cancellation_reason, a.cancelled_at, a.created_at, a.updated_at`;
@@ -62,6 +62,7 @@ function toAppointment(row) {
     appointment_reason: row.appointment_reason,
     appointment_type: row.appointment_type,
     status: row.status,
+    queue_number: row.queue_number ?? null,
     patient: {
       patient_id: row.patient_id,
       patient_code: row.patient_code,
@@ -163,6 +164,27 @@ async function listToday(actor, { status, doctor_id }) {
   for (const a of rows) byStatus[a.status] = (byStatus[a.status] || 0) + 1;
 
   return { date: now.date, appointments: rows, summary: { total: rows.length, by_status: byStatus } };
+}
+
+/**
+ * GET /appointments/queue: today's queue of one doctor. A doctor always gets
+ * their own; staff and nurses name the doctor. `waiting` (Checked In) is in
+ * queue-number order, so waiting[0] is the next patient to see.
+ */
+async function getQueue(actor, { doctor_id: doctorIdParam }) {
+  if (actor.role === ROLES.PATIENT) throw AppError.forbidden('You do not have permission to perform this action');
+  const doctorId = actor.role === ROLES.DOCTOR ? actor.doctorId : doctorIdParam;
+  if (!doctorId) {
+    throw AppError.validation([{ field: 'doctor_id', message: 'doctor_id is required', location: 'query' }]);
+  }
+  const { rows, now } = await listAll(actor, { period: 'today', doctor_id: doctorId });
+  const byQueue = (a, b) => (a.queue_number ?? Infinity) - (b.queue_number ?? Infinity) || a.appointment_id - b.appointment_id;
+  return {
+    date: now.date,
+    doctor_id: doctorId,
+    in_consultation: rows.filter((a) => a.status === STATUS.IN_CONSULTATION).sort(byQueue),
+    waiting: rows.filter((a) => a.status === STATUS.CHECKED_IN).sort(byQueue),
+  };
 }
 
 async function getCalendar(actor, { from_date, to_date, doctor_id, status, include_cancelled }) {
@@ -330,13 +352,9 @@ async function computeSlots(doctorId, date) {
     return { ...base, is_holiday: true, holiday_description: holiday.description, available_slots: [], slots: [] };
   }
 
+  // Several patients may share a slot (the clinic sees them in check-in queue
+  // order), so a slot is unavailable only once it has passed.
   const windows = await doctorService.getDayWindows(db, doctorId, weekday(date));
-  const { rows: booked } = await db.query(
-    `SELECT start_time, end_time FROM appointments
-      WHERE doctor_id = $1 AND appointment_date = $2 AND status NOT IN ${NON_BLOCKING_SQL}`,
-    [doctorId, date]
-  );
-  const busy = booked.map((b) => [toMinutes(b.start_time), toMinutes(b.end_time)]);
   const isToday = date === now.date;
 
   const slots = [];
@@ -345,9 +363,8 @@ async function computeSlots(doctorId, date) {
       const end = start + slotMinutes;
       const blocked = windows.blocked.some(([bs, be]) => overlaps(start, end, bs, be));
       if (blocked) continue; // inside a break: not part of working hours
-      const taken = busy.some(([bs, be]) => overlaps(start, end, bs, be));
       const past = isToday && start <= now.minutes;
-      slots.push({ start_time: fromMinutes(start), end_time: fromMinutes(end), available: !taken && !past });
+      slots.push({ start_time: fromMinutes(start), end_time: fromMinutes(end), available: !past });
     }
   }
   slots.sort((a, b) => a.start_time.localeCompare(b.start_time));
@@ -383,12 +400,48 @@ function resolveTimeRange(date, startTime, endTime, now) {
 }
 
 /**
- * Checks that the doctor can take [start, end) on `date` and that neither the
- * doctor nor the patient is already booked. Must run inside the booking
- * transaction. The appointments_no_overlap constraint remains the final guard
- * against concurrent bookings.
+ * Gives a checked-in visit the next queue number of its doctor's day
+ * (1, 2, 3 ...). Keeps an existing number. Runs inside the caller's
+ * transaction; the advisory lock serialises check-ins for that doctor and
+ * day, and uq_appointments_queue is the final guard.
  */
-async function assertSlotFree(client, { doctorId, patientId, date, start, end, excludeId = null }) {
+async function assignQueueNumber(client, appointmentId) {
+  const { rows } = await client.query(
+    'SELECT doctor_id, appointment_date, queue_number FROM appointments WHERE appointment_id = $1',
+    [appointmentId]
+  );
+  const row = rows[0];
+  if (!row || row.queue_number) return row?.queue_number ?? null;
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`queue:${row.doctor_id}:${row.appointment_date}`]);
+  const updated = await client.query(
+    `UPDATE appointments
+        SET queue_number = (SELECT COALESCE(MAX(queue_number), 0) + 1 FROM appointments
+                             WHERE doctor_id = $2 AND appointment_date = $3)
+      WHERE appointment_id = $1
+      RETURNING queue_number`,
+    [appointmentId, row.doctor_id, row.appointment_date]
+  );
+  return updated.rows[0].queue_number;
+}
+
+/** A walk-in starts at the current clinic minute and lasts one slot. Returns minutes. */
+function walkInTimeRange(now) {
+  const start = now.minutes;
+  const end = start + env.appointments.slotMinutes;
+  if (end > 24 * 60) throw AppError.badRequest('It is too late in the day for a walk-in appointment');
+  return { start, end, startTime: fromMinutes(start), endTime: fromMinutes(end) };
+}
+
+/**
+ * Checks that the doctor works during [start, end) on `date` and that the
+ * patient has no other appointment then. Several patients may book the same
+ * doctor at the same time: they are seen in check-in queue order. Must run
+ * inside the booking transaction.
+ */
+async function assertSlotFree(
+  client,
+  { doctorId, patientId, date, start, end, excludeId = null, unavailableMessage = 'The doctor is not available at the requested time' }
+) {
   const holiday = await doctorService.getHoliday(client, date);
   if (holiday) {
     throw AppError.badRequest(
@@ -400,28 +453,13 @@ async function assertSlotFree(client, { doctorId, patientId, date, start, end, e
   const inWindow = windows.available.some(([ws, we]) => start >= ws && end <= we);
   const inBreak = windows.blocked.some(([bs, be]) => overlaps(start, end, bs, be));
   if (!inWindow || inBreak) {
-    throw AppError.badRequest('The doctor is not available at the requested time', [
+    throw AppError.badRequest(unavailableMessage, [
       { field: 'start_time', message: 'Outside the doctor\'s working hours for this day' },
     ]);
   }
 
   const startTime = fromMinutes(start);
   const endTime = fromMinutes(end);
-
-  const doctorClash = await client.query(
-    `SELECT 1 FROM appointments
-      WHERE doctor_id = $1 AND appointment_date = $2
-        AND status NOT IN ${NON_BLOCKING_SQL}
-        AND start_time < $4 AND end_time > $3
-        AND ($5::bigint IS NULL OR appointment_id <> $5)
-      LIMIT 1`,
-    [doctorId, date, startTime, endTime, excludeId]
-  );
-  if (doctorClash.rowCount) {
-    throw AppError.conflict('The selected appointment slot is no longer available', [
-      { field: 'start_time', message: 'This doctor already has an appointment at this time' },
-    ]);
-  }
 
   const patientClash = await client.query(
     `SELECT 1 FROM appointments
@@ -469,7 +507,14 @@ async function bookAppointment(actor, body) {
   }
 
   const now = clinicNow();
-  const { start, end, startTime, endTime } = resolveTimeRange(body.appointment_date, body.start_time, body.end_time, now);
+  const walkIn = body.walk_in === true;
+  if (walkIn && actor.role === ROLES.PATIENT) {
+    throw AppError.forbidden('Only staff can book a walk-in appointment');
+  }
+  const date = walkIn ? now.date : body.appointment_date;
+  const { start, end, startTime, endTime } = walkIn
+    ? walkInTimeRange(now)
+    : resolveTimeRange(body.appointment_date, body.start_time, body.end_time, now);
 
   const appointmentId = await db.withTransaction(async (client) => {
     const patient = await client.query(
@@ -481,9 +526,18 @@ async function bookAppointment(actor, body) {
     if (!patient.rows[0]) throw AppError.notFound('Patient not found');
     if (!patient.rows[0].is_active) throw AppError.badRequest('The patient account is inactive');
 
-    await doctorService.getActiveDoctor(body.doctor_id, client);
+    const doctor = await doctorService.getActiveDoctor(body.doctor_id, client);
 
-    await assertSlotFree(client, { doctorId: body.doctor_id, patientId, date: body.appointment_date, start, end });
+    await assertSlotFree(client, {
+      doctorId: body.doctor_id,
+      patientId,
+      date,
+      start,
+      end,
+      ...(walkIn && {
+        unavailableMessage: `${doctor.full_name || 'The doctor'} is not working right now. Use Scheduled to pick a time.`,
+      }),
+    });
 
     const { rows } = await client.query(
       `INSERT INTO appointments
@@ -494,12 +548,12 @@ async function bookAppointment(actor, body) {
       [
         patientId,
         body.doctor_id,
-        body.appointment_date,
+        date,
         startTime,
         endTime,
         body.appointment_reason || null,
-        body.appointment_type || null,
-        STATUS.BOOKED,
+        walkIn ? 'Walk-in' : body.appointment_type || null,
+        walkIn ? STATUS.CHECKED_IN : STATUS.BOOKED,
         actor.userId,
       ]
     );
@@ -509,8 +563,19 @@ async function bookAppointment(actor, body) {
       oldStatus: null,
       newStatus: STATUS.BOOKED,
       changedBy: actor.userId,
-      remarks: 'Appointment booked',
+      remarks: walkIn ? 'Walk-in booked' : 'Appointment booked',
     });
+    // A walk-in is at the desk: it is checked in straight away (same trail as a normal check-in).
+    if (walkIn) {
+      await insertHistory(client, {
+        appointmentId: id,
+        oldStatus: STATUS.BOOKED,
+        newStatus: STATUS.CHECKED_IN,
+        changedBy: actor.userId,
+        remarks: 'Walk-in checked in',
+      });
+      await assignQueueNumber(client, id);
+    }
     return id;
   });
 
@@ -678,8 +743,8 @@ async function updateStatus(actor, appointmentId, { status: next, remarks }) {
       return;
     }
 
-    // Leaving "Cancelled" (admin override) re-occupies the slot: the exclusion
-    // constraint rejects it with 409 if someone else has booked it meanwhile.
+    // Leaving "Cancelled" (admin override) simply reactivates the visit; the
+    // doctor may share the time with others, as with any booking.
     await client.query(
       `UPDATE appointments
           SET status = $1, updated_at = NOW(),
@@ -689,6 +754,8 @@ async function updateStatus(actor, appointmentId, { status: next, remarks }) {
         WHERE appointment_id = $2`,
       [next, row.appointment_id, current === STATUS.CANCELLED]
     );
+    // Checked in: the patient joins the doctor's queue for the day.
+    if (next === STATUS.CHECKED_IN) await assignQueueNumber(client, row.appointment_id);
     await insertHistory(client, {
       appointmentId: row.appointment_id,
       oldStatus: current,
@@ -704,6 +771,7 @@ async function updateStatus(actor, appointmentId, { status: next, remarks }) {
 module.exports = {
   listAppointments,
   listToday,
+  getQueue,
   getCalendar,
   getAppointmentDetails,
   computeSlots,

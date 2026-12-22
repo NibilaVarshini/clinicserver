@@ -302,6 +302,25 @@ const paths = {
       },
     },
   },
+  '/patients/{patientId}/vitals/latest': {
+    parameters: [patientIdParam],
+    get: {
+      tags: ['Patients'],
+      summary: 'Latest vitals of a patient',
+      description:
+        'The newest vitals row, recorded by the nurse after check-in or by the doctor with the consultation; ' +
+        'data is null when none. Admin, Doctor (own patients), Nurse and Patient (own record, only vitals of ' +
+        'completed consultations). Receptionists get 403.',
+      operationId: 'getPatientLatestVitals',
+      security: bearer,
+      responses: {
+        200: success('Latest vitals, or null', { allOf: [ref('AppointmentVitals')], nullable: true }),
+        ...authResponses,
+        404: responseRef('NotFound'),
+        422: responseRef('ValidationError'),
+      },
+    },
+  },
 };
 
 module.exports = { schemas, paths };

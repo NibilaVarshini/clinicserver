@@ -50,6 +50,12 @@ const schemas = {
       appointment_reason: { type: 'string', nullable: true },
       appointment_type: { type: 'string', nullable: true },
       status: statusSchema,
+      queue_number: {
+        type: 'integer',
+        nullable: true,
+        example: 3,
+        description: 'Queue position for the doctor that day (1, 2, 3 ...), set at check-in; null before',
+      },
       patient: {
         type: 'object',
         properties: {
@@ -178,15 +184,23 @@ const schemas = {
   },
   BookAppointmentRequest: {
     type: 'object',
-    required: ['doctor_id', 'appointment_date', 'start_time'],
+    required: ['doctor_id'],
     properties: {
       patient_id: {
         type: 'integer',
         description: 'Required for Admin / Receptionist. Ignored for a Patient, who always books for themselves.',
       },
       doctor_id: { type: 'integer' },
-      appointment_date: { type: 'string', format: 'date' },
-      start_time: time,
+      walk_in: {
+        type: 'boolean',
+        description:
+          'Admin / Receptionist only (a Patient gets 403). Books at the current clinic date and time for one slot ' +
+          'and checks the patient in (status `Checked In`, appointment_type `Walk-in`); appointment_date, ' +
+          'start_time and end_time are then ignored, and the patient gets the next queue number. Refused when the ' +
+          'doctor is off duty right now.',
+      },
+      appointment_date: { type: 'string', format: 'date', description: 'Required unless walk_in is true' },
+      start_time: { ...time, description: 'Required unless walk_in is true' },
       end_time: { ...time, example: '09:30', description: 'Defaults to start_time + APPOINTMENT_SLOT_MINUTES' },
       appointment_reason: { type: 'string', maxLength: 1000 },
       appointment_type: { type: 'string', maxLength: 50, example: 'Initial Consultation' },
@@ -228,9 +242,9 @@ const paths = {
       summary: 'Book an appointment (Patient, Receptionist, Admin)',
       description:
         'Runs in one transaction: patient and doctor must be active; the date may not be in the past or a holiday; ' +
-        'the time must lie within the doctor\'s working hours; neither doctor nor patient may already be booked. ' +
-        'A database exclusion constraint guarantees that concurrent requests cannot double-book a doctor ' +
-        '(the loser gets 409). The new appointment is `Booked`.',
+        'the time must lie within the doctor\'s working hours; the patient may not already be booked then. ' +
+        'Several patients may book the same doctor at the same time: they are seen in check-in queue order. ' +
+        'The new appointment is `Booked`; with `walk_in` (staff) it starts now, is `Checked In` and gets a queue number.',
       operationId: 'bookAppointment',
       security: bearer,
       requestBody: jsonBody('BookAppointmentRequest', {
@@ -334,6 +348,32 @@ const paths = {
                 by_status: { type: 'object', additionalProperties: { type: 'integer' }, example: { Booked: 3, Completed: 2 } },
               },
             },
+          },
+        }),
+        ...authResponses,
+      },
+    },
+  },
+  '/appointments/queue': {
+    get: {
+      tags: ['Appointments'],
+      summary: "Today's check-in queue of one doctor (Admin, Receptionist, Nurse, Doctor: own)",
+      description:
+        'Patients get a queue number when they are checked in (per doctor, per day). `waiting` lists the ' +
+        'Checked In visits in queue order, so its first entry is the next patient to see.',
+      operationId: 'appointmentQueue',
+      security: bearer,
+      parameters: [
+        { name: 'doctor_id', in: 'query', description: 'Required for Admin / Receptionist / Nurse; ignored for a Doctor', schema: { type: 'integer' } },
+      ],
+      responses: {
+        200: success('The queue', {
+          type: 'object',
+          properties: {
+            date: { type: 'string', format: 'date' },
+            doctor_id: { type: 'integer' },
+            in_consultation: { type: 'array', items: ref('Appointment') },
+            waiting: { type: 'array', items: ref('Appointment') },
           },
         }),
         ...authResponses,

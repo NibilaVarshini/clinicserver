@@ -10,6 +10,8 @@
  * use it (consultation.service already requires appointment.service).
  */
 
+const { CONSULTATION_STATUS } = require('../config/consultation-status');
+
 const VITAL_FIELDS = Object.freeze(['blood_pressure', 'pulse_rate', 'temperature', 'weight', 'height', 'pain_level']);
 
 const blankToNull = (v) => (v === '' ? null : v);
@@ -118,6 +120,32 @@ async function appointmentVitals(client, appointmentId) {
   return rows[0] || null;
 }
 
+/**
+ * The patient's newest vitals, whoever recorded them (the nurse after
+ * check-in or the doctor with the consultation); null if none. With
+ * `completedOnly`, only vitals of completed consultations (what a patient may see).
+ */
+async function patientLatestVitals(client, patientId, { completedOnly = false } = {}) {
+  const params = [patientId];
+  let completed = '';
+  if (completedOnly) {
+    params.push(CONSULTATION_STATUS.COMPLETED);
+    completed = 'AND c.status = $2';
+  }
+  const { rows } = await client.query(
+    `SELECT ${VITAL_FIELDS.map((f) => `v.${f}`).join(', ')}, v.recorded_at, v.appointment_id, v.consultation_id,
+            u.full_name AS recorded_by_name
+       FROM patient_vitals v
+       LEFT JOIN users u ON u.user_id = v.recorded_by
+       LEFT JOIN consultations c ON c.consultation_id = v.consultation_id
+      WHERE v.patient_id = $1 ${completed}
+      ORDER BY v.recorded_at DESC, v.vital_id DESC
+      LIMIT 1`,
+    params
+  );
+  return rows[0] || null;
+}
+
 module.exports = {
   VITAL_FIELDS,
   blankToNull,
@@ -126,4 +154,5 @@ module.exports = {
   saveAppointmentVitals,
   linkToConsultation,
   appointmentVitals,
+  patientLatestVitals,
 };

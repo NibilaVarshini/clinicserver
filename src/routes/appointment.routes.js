@@ -40,6 +40,13 @@ router.get(
   validateRequest({ query: schemas.todayQuery }),
   controller.todayAppointments
 );
+// Today's check-in queue of one doctor (a doctor gets their own).
+router.get(
+  '/queue',
+  authorizeActiveRole(ADMIN, RECEPTIONIST, DOCTOR, NURSE),
+  validateRequest({ query: schemas.queueQuery }),
+  controller.queue
+);
 router.get(
   '/calendar',
   authorizeActiveRole(ADMIN, RECEPTIONIST, DOCTOR, PATIENT),

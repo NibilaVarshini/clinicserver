@@ -38,7 +38,8 @@ function translatePgError(err) {
     case '22008':
       return AppError.badRequest('Invalid value format');
     case '23P01':
-      // Exclusion constraint appointments_no_overlap: another booking won the race.
+      // Exclusion constraint violation. appointments_no_overlap was dropped in
+      // migration 012 (same-time bookings); kept as a fallback for any other.
       return AppError.conflict('The selected appointment slot is no longer available', [
         { field: 'start_time', message: 'This doctor already has an appointment at this time' },
       ]);

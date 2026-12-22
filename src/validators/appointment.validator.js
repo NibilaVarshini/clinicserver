@@ -18,12 +18,19 @@ const appointmentIdParams = Joi.object({ appointmentId: id.required() });
  * POST /appointments. For a Patient, patient_id is ignored (taken from the
  * token); Admin / Receptionist must send it. end_time defaults to
  * start_time + APPOINTMENT_SLOT_MINUTES.
+ *
+ * walk_in (staff only): book at the current clinic date and time and check
+ * the patient in; appointment_date / start_time / end_time are then not needed.
  */
+const requiredUnlessWalkIn = (schema) =>
+  schema.when('walk_in', { is: true, then: Joi.optional(), otherwise: Joi.required() });
+
 const bookAppointment = Joi.object({
   patient_id: id,
   doctor_id: id.required(),
-  appointment_date: isoDate.required(),
-  start_time: time.required(),
+  walk_in: Joi.boolean(),
+  appointment_date: requiredUnlessWalkIn(isoDate),
+  start_time: requiredUnlessWalkIn(time),
   end_time: time,
   appointment_reason: Joi.string().trim().max(1000).allow(''),
   appointment_type: Joi.string().trim().max(50).allow(''),
@@ -56,6 +63,11 @@ const myAppointmentsQuery = dateRange(
 const todayQuery = Joi.object({
   status: Joi.string().valid(...ALL_STATUSES),
   doctor_id: id.description('Admin / Receptionist only'),
+});
+
+/** GET /appointments/queue: a doctor gets their own queue; staff and nurses name the doctor. */
+const queueQuery = Joi.object({
+  doctor_id: id.description('Required for Admin / Receptionist / Nurse; ignored for a Doctor'),
 });
 
 const calendarQuery = dateRange(
@@ -96,6 +108,7 @@ module.exports = {
   listAppointmentsQuery,
   myAppointmentsQuery,
   todayQuery,
+  queueQuery,
   calendarQuery,
   rescheduleAppointment,
   cancelAppointment,

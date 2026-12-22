@@ -52,6 +52,15 @@ router.get(
   controller.listPatientAppointments
 );
 
+// Newest vitals (nurse or doctor). Clinical: receptionists are refused (403);
+// a doctor's / patient's scope and the patient's completed-only rule are in the service.
+router.get(
+  '/:patientId/vitals/latest',
+  authorizeActiveRole(ADMIN, DOCTOR, NURSE, PATIENT),
+  validateRequest({ params: schemas.patientIdParams }),
+  controller.getLatestVitals
+);
+
 // Patient chart (assessment, re-evaluations, follow-ups, notes, documents, medical info).
 router.use('/:patientId', patientChartRoutes);
 

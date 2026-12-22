@@ -46,4 +46,18 @@ async function listPatientAppointments(req, res) {
   return sendSuccess(res, { message: 'Appointments fetched successfully', data });
 }
 
-module.exports = { createPatient, listPatients, getMyProfile, getPatient, updatePatient, listPatientAppointments };
+async function getLatestVitals(req, res) {
+  const actor = await resolveActor(req.user);
+  const data = await patientService.getLatestVitals(actor, req.params.patientId);
+  return sendSuccess(res, { message: 'Latest vitals fetched successfully', data });
+}
+
+module.exports = {
+  createPatient,
+  listPatients,
+  getMyProfile,
+  getPatient,
+  updatePatient,
+  listPatientAppointments,
+  getLatestVitals,
+};

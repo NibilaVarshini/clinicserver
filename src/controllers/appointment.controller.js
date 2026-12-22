@@ -28,6 +28,12 @@ async function todayAppointments(req, res) {
   return sendSuccess(res, { message: "Today's appointments fetched successfully", data });
 }
 
+async function queue(req, res) {
+  const actor = await resolveActor(req.user);
+  const data = await appointmentService.getQueue(actor, req.query);
+  return sendSuccess(res, { message: 'Queue fetched successfully', data });
+}
+
 async function calendar(req, res) {
   const actor = await resolveActor(req.user);
   const data = await appointmentService.getCalendar(actor, req.query);
@@ -70,6 +76,7 @@ module.exports = {
   listAppointments,
   myAppointments,
   todayAppointments,
+  queue,
   calendar,
   getAppointment,
   rescheduleAppointment,

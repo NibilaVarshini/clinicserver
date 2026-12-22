@@ -11,6 +11,7 @@ const { clinicNow } = require('../utils/date-time.util');
 const userService = require('./user.service');
 const mailService = require('./mail.service');
 const appointmentService = require('./appointment.service');
+const vitalsService = require('./vitals.service');
 const { isStaff } = require('./actor.service');
 
 /** Columns returned for a patient. Never includes password_hash or other auth secrets. */
@@ -238,6 +239,16 @@ async function listPatientAppointments(actor, patientId, query) {
   return appointmentService.listAppointments(actor, { ...query, patient_id: patientId });
 }
 
+/**
+ * GET /patients/:id/vitals/latest: the newest vitals row, or null. A patient
+ * sees vitals only once the consultation is completed (as on the appointment).
+ */
+async function getLatestVitals(actor, patientId) {
+  await assertCanViewPatient(actor, patientId);
+  await findPatient(patientId);
+  return vitalsService.patientLatestVitals(db, patientId, { completedOnly: actor.role === ROLES.PATIENT });
+}
+
 // ---------------------------------------------------------------------------
 // Update
 // ---------------------------------------------------------------------------
@@ -320,5 +331,6 @@ module.exports = {
   getMyProfile,
   listPatients,
   listPatientAppointments,
+  getLatestVitals,
   updatePatient,
 };
