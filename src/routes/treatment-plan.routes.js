@@ -20,6 +20,7 @@ router.get('/', validateRequest({ query: schemas.listPlansQuery }), controller.l
 router.post('/', planners, validateRequest({ body: schemas.createPlan }), controller.createPlan);
 router.get('/:planId', validateRequest(params), controller.getPlan);
 router.put('/:planId', planners, validateRequest({ ...params, body: schemas.updatePlan }), controller.updatePlan);
-router.post('/:planId/progress', planners, validateRequest({ ...params, body: schemas.recordProgress }), controller.recordProgress);
+// Doctors plan; nurses (and doctors / admins) record each day's session.
+router.post('/:planId/progress', authorizeActiveRole(ADMIN, DOCTOR, NURSE),validateRequest({ ...params, body: schemas.recordProgress }), controller.recordProgress);
 
 module.exports = router;

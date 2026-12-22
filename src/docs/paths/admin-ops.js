@@ -207,6 +207,8 @@ const schemas = {
             note: { type: 'string', nullable: true },
             pain_score: { type: 'integer', minimum: 0, maximum: 10, nullable: true },
             recorded_by: { type: 'integer' },
+            recorded_by_name: { type: 'string', nullable: true, description: 'null for sessions recorded before names were saved' },
+            recorded_by_role: { type: 'string', nullable: true, example: 'Nurse' },
           },
         },
       },
@@ -449,8 +451,10 @@ const paths = {
     parameters: [params.path('planId')],
     post: {
       tags: PLANS,
-      summary: 'Record a session (Admin, Doctor)',
-      description: 'Appends to progress and counts the session. The last session marks the plan completed.',
+      summary: 'Record a session (Admin, Doctor, Nurse)',
+      description:
+        'Appends to progress (with the recorder\'s name and role) and counts the session. ' +
+        'The last session marks the plan completed. Nurses record the day\'s session; only Admin / Doctor create or edit plans.',
       operationId: 'recordTreatmentSession',
       security: bearer,
       requestBody: {

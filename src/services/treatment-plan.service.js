@@ -123,12 +123,15 @@ async function recordProgress(actor, planId, { date, note, pain_score }) {
     if (plan.status !== 'active') throw AppError.conflict('Only an active plan can record sessions');
     if (plan.completed_sessions >= plan.total_sessions) throw AppError.conflict('All sessions of this plan are already done');
     const completed = plan.completed_sessions + 1;
+    const { rows: recorder } = await client.query('SELECT full_name FROM users WHERE user_id = $1', [actor.userId]);
     const entry = {
       session: completed,
       date: date || clinicNow().date,
       note: blankToNull(note) ?? null,
       pain_score: pain_score ?? null,
       recorded_by: actor.userId,
+      recorded_by_name: recorder[0]?.full_name || null,
+      recorded_by_role: actor.role,
     };
     await client.query(
       `UPDATE treatment_plans
