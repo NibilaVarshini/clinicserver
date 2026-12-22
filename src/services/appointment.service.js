@@ -526,18 +526,19 @@ async function bookAppointment(actor, body) {
     if (!patient.rows[0]) throw AppError.notFound('Patient not found');
     if (!patient.rows[0].is_active) throw AppError.badRequest('The patient account is inactive');
 
-    const doctor = await doctorService.getActiveDoctor(body.doctor_id, client);
+    await doctorService.getActiveDoctor(body.doctor_id, client);
 
-    await assertSlotFree(client, {
-      doctorId: body.doctor_id,
-      patientId,
-      date,
-      start,
-      end,
-      ...(walkIn && {
-        unavailableMessage: `${doctor.full_name || 'The doctor'} is not working right now. Use Scheduled to pick a time.`,
-      }),
-    });
+    // Book now uses the current clinic time and skips slot, hours, and overlap checks.
+    // Scheduled booking still has to land on a time the doctor can take.
+    if (!walkIn) {
+      await assertSlotFree(client, {
+        doctorId: body.doctor_id,
+        patientId,
+        date,
+        start,
+        end,
+      });
+    }
 
     const { rows } = await client.query(
       `INSERT INTO appointments
