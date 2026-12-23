@@ -58,6 +58,7 @@ const listChargesQuery = Joi.object({
 const createCharge = Joi.object({
   patient_id: id.required(),
   doctor_id: id.allow(null),
+  appointment_id: id.allow(null),
   treatment: Joi.string().trim().min(2).max(200).required(),
   amount: positiveAmount.required(),
   note: optionalText(1000),
@@ -121,7 +122,6 @@ const createPayment = Joi.object({
   if (!value.patient_id && !value.charge_id && !value.patient_name) {
     return helpers.message('patient_name is required when patient_id is not given');
   }
-  if (value.items && value.charge_id) return helpers.message('Send either items or charge_id, not both');
   if (value.fee === undefined && !value.charge_id && !value.items) return helpers.message('fee or items is required');
   return value;
 });

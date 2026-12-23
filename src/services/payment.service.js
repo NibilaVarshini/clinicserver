@@ -186,6 +186,8 @@ function chargeTypeOf(items) {
  * Records a payment. With a patient_id the patient's name, code and phone
  * are copied from their profile; with a charge_id the pending request is
  * marked Paid in the same transaction. GST comes from the clinic settings.
+ * A charge can be collected with `items` (the desk's edited fee plus the
+ * prescribed medicines) instead of its requested amount.
  * With `items` the bill is itemised: fee is the sum of the lines and GST is
  * charged only on lines other than medicines.
  * @param {{ user_id: number, active_role: string }} user
@@ -279,7 +281,7 @@ async function createPayment(user, body) {
         doctorId,
         doctorName,
         body.visit_type || (charge ? 'treatment' : 'other'),
-        blankToNull(body.charge_type ?? null) || (charge ? charge.treatment : null) || (items ? chargeTypeOf(items) : null),
+        blankToNull(body.charge_type ?? null) || (items ? chargeTypeOf(items) : null) || (charge ? charge.treatment : null),
         fee,
         gstRate,
         cgst,

@@ -9,7 +9,9 @@ const { conditionBuilder } = require('../utils/query-builder.util');
 const CHARGE_COLUMNS = `
   c.charge_id, c.patient_id, pp.patient_code, pu.full_name AS patient_name, pu.phone AS patient_phone,
   c.doctor_id, du.full_name AS doctor_name, c.treatment, c.amount, c.status, c.note, c.payment_id,
-  c.created_by, cu.full_name AS created_by_name, c.created_at, c.updated_at, c.paid_at`;
+  c.created_by, cu.full_name AS created_by_name, c.created_at, c.updated_at, c.paid_at, c.appointment_id,
+  rx.prescription_id, COALESCE(rx.item_count, 0) AS prescription_item_count,
+  COALESCE(rx.estimate, 0) AS prescription_estimate`;
 
 const CHARGE_FROM = `
   FROM patient_charges c
@@ -17,12 +19,33 @@ const CHARGE_FROM = `
   JOIN users pu ON pu.user_id = pp.user_id
   LEFT JOIN doctor_profiles dp ON dp.doctor_id = c.doctor_id
   LEFT JOIN users du ON du.user_id = dp.user_id
-  LEFT JOIN users cu ON cu.user_id = c.created_by`;
+  LEFT JOIN users cu ON cu.user_id = c.created_by
+  LEFT JOIN LATERAL (
+    -- The prescription to bill with this request: the one written at its
+    -- visit, else the patient's latest one written since it was raised.
+    SELECT p.prescription_id,
+           (SELECT COUNT(*)::int FROM prescription_items i WHERE i.prescription_id = p.prescription_id) AS item_count,
+           (SELECT COALESCE(SUM(m.price), 0)
+              FROM prescription_items i LEFT JOIN medicines m ON m.medicine_id = i.medicine_id
+             WHERE i.prescription_id = p.prescription_id) AS estimate
+      FROM prescriptions p
+      JOIN consultations pc ON pc.consultation_id = p.consultation_id
+     WHERE p.patient_id = c.patient_id
+       AND ((c.appointment_id IS NOT NULL AND pc.appointment_id = c.appointment_id)
+            OR p.prescribed_date >= c.created_at::date)
+     ORDER BY (c.appointment_id IS NOT NULL AND pc.appointment_id = c.appointment_id) DESC,
+              p.prescribed_date DESC, p.prescription_id DESC
+     LIMIT 1
+  ) rx ON TRUE`;
 
 const blankToNull = (v) => (v === '' ? null : v);
 
 /** NUMERIC -> number. */
-const toCharge = (row) => ({ ...row, amount: Number(row.amount) });
+const toCharge = (row) => ({
+  ...row,
+  amount: Number(row.amount),
+  prescription_estimate: Number(row.prescription_estimate || 0),
+});
 
 async function listCharges(query) {
   const { page, limit, patient_id, doctor_id, status } = query;
@@ -78,12 +101,21 @@ async function createCharge(actor, body) {
     const doctorId = body.doctor_id ?? actor.doctorId ?? null;
     await assertExists(client, 'patient_profiles', 'patient_id', body.patient_id, 'patient_id', 'Patient not found');
     await assertExists(client, 'doctor_profiles', 'doctor_id', doctorId, 'doctor_id', 'Doctor not found');
+    const appointmentId = body.appointment_id ?? null;
+    if (appointmentId) {
+      const appt = await client.query('SELECT patient_id FROM appointments WHERE appointment_id = $1', [appointmentId]);
+      const invalid = (message) => AppError.validation([{ field: 'appointment_id', message, location: 'body' }]);
+      if (!appt.rows[0]) throw invalid('Appointment not found');
+      if (String(appt.rows[0].patient_id) !== String(body.patient_id)) {
+        throw invalid('This appointment belongs to another patient');
+      }
+    }
 
     const { rows } = await client.query(
-      `INSERT INTO patient_charges (patient_id, doctor_id, treatment, amount, note, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO patient_charges (patient_id, doctor_id, treatment, amount, note, created_by, appointment_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING charge_id`,
-      [body.patient_id, doctorId, body.treatment, body.amount, blankToNull(body.note ?? null), actor.userId]
+      [body.patient_id, doctorId, body.treatment, body.amount, blankToNull(body.note ?? null), actor.userId, appointmentId]
     );
     const charge = await getCharge(rows[0].charge_id, client);
     await auditService.log(

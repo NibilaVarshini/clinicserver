@@ -56,6 +56,14 @@ const schemas = {
       created_by_name: { type: 'string', nullable: true },
       created_at: timestamp,
       paid_at: { ...timestamp, nullable: true },
+      appointment_id: { type: 'integer', nullable: true, description: 'The visit it was raised for' },
+      prescription_id: {
+        type: 'integer',
+        nullable: true,
+        description: "The prescription to bill with it: its visit's, else the patient's latest since it was raised",
+      },
+      prescription_item_count: { type: 'integer', example: 3 },
+      prescription_estimate: { ...money, description: 'Sum of the catalogue prices of those medicines (qty 1 each)' },
     },
   },
   ChargeList: {
@@ -76,6 +84,7 @@ const schemas = {
     properties: {
       patient_id: { type: 'integer', minimum: 1 },
       doctor_id: { type: 'integer', minimum: 1, nullable: true, description: "Default for a doctor: their own profile" },
+      appointment_id: { type: 'integer', minimum: 1, nullable: true, description: "The visit it is raised for; must be the patient's" },
       treatment: { type: 'string', minLength: 2, maxLength: 200 },
       amount: positive,
       note: text(1000),
@@ -172,7 +181,8 @@ const schemas = {
     required: ['mode'],
     description:
       'Send patient_id (name, code and phone come from the profile) or patient_name. With charge_id the pending ' +
-      'request is marked Paid in the same transaction and fee defaults to its amount. GST uses the clinic gst_rate. ' +
+      'request is marked Paid in the same transaction and fee defaults to its amount; send items instead to bill an ' +
+      'edited fee and medicines for it. GST uses the clinic gst_rate. ' +
       'With items the bill is itemised: fee is the sum of the lines and GST is charged on every line except medicines.',
     properties: {
       patient_id: { type: 'integer', minimum: 1 },
@@ -186,7 +196,7 @@ const schemas = {
       reference: text(100),
       upi_mobile: text(20, '9876501001'),
       note: text(1000),
-      charge_id: { type: 'integer', minimum: 1, description: 'Not with items' },
+      charge_id: { type: 'integer', minimum: 1, description: 'May be sent with items' },
       appointment_id: { type: 'integer', minimum: 1, description: "The visit being billed; must be the patient's" },
       items: {
         type: 'array',
