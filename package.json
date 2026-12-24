@@ -16,7 +16,8 @@
     "db:check": "node src/scripts/db-check.js",
     "create-admin": "node src/scripts/create-admin.js",
     "create-receptionist": "node src/scripts/create-receptionist.js",
-    "create-nurse": "node src/scripts/create-nurse.js"
+    "create-nurse": "node src/scripts/create-nurse.js",
+    "seed-test-staff": "node src/scripts/seed-test-staff.js"
   },
   "dependencies": {
     "@vercel/blob": "^2.9.0",
